@@ -38,11 +38,15 @@ import org.json.JSONObject
 
 val Blue = Color(0xFF229ED9)
 val BubbleMe = Color(0xFFEFFDDE)
-val ChatBg = Color(0xFF0E1621).copy(alpha = 0.06f)
+val ChatBg = Color(0xFFD9E2D0)
+val TickBlue = Color(0xFF53BDEB)
+val UnreadGreen = Color(0xFF0ACF83)
 
 data class User(val id: Int, val phone: String, val name: String, val username: String?)
-data class ChatItem(val id: Int, val kind: String, val title: String, val last: String, val unread: Int)
-data class Msg(val id: Int, val senderId: Int, val senderName: String, val body: String, val time: String)
+data class ChatItem(val id: Int, val kind: String, val title: String, val last: String, val unread: Int,
+                    val lastTime: String = "", val peerId: Int = 0, val peerKey: String? = null,
+                    val peerOnline: Boolean = false)
+data class Msg(val id: Int, val senderId: Int, val senderName: String, val body: String, val time: String, val encrypted: Boolean = false)
 data class ContactItem(val id: Int, val phone: String, val name: String, val user: User?)
 
 object Api {
@@ -55,6 +59,7 @@ object Api {
         when (method) {
             "GET" -> b.get()
             "DELETE" -> b.delete()
+            "PUT" -> b.put((body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType()))
             "PATCH" -> b.patch((body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType()))
             else -> b.post((body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType()))
         }
@@ -89,13 +94,17 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun Avatar(name: String, size: Int = 52) {
+fun Avatar(name: String, size: Int = 52, online: Boolean = false) {
     val colors = listOf(0xFFE17076, 0xFF7BC862, 0xFF65AADD, 0xFFA695E7, 0xFFEE7AAE, 0xFF6EC9CB)
     Box(Modifier.size(size.dp).clip(CircleShape)
         .background(Color(colors[(name.hashCode().mod(colors.size))].toLong())),
         contentAlignment = Alignment.Center) {
         Text(name.trim().firstOrNull()?.toString() ?: "?", color = Color.White,
             fontSize = (size / 2.4).sp, fontWeight = FontWeight.Bold)
+        if (online) Box(Modifier.align(Alignment.BottomEnd).size((size / 4).dp)
+            .clip(CircleShape).background(Color.White).padding(2.dp)) {
+            Box(Modifier.fillMaxSize().clip(CircleShape).background(UnreadGreen))
+        }
     }
 }
 
@@ -113,6 +122,12 @@ fun App() {
         if (Api.token.isNotEmpty()) try {
             me = parseUser(JSONObject(Api.call("GET", "/me")))
         } catch (_: Exception) { Api.token = "" }
+    }
+    LaunchedEffect(me?.id) {
+        if (me != null) try {
+            Api.call("PUT", "/me/public-key",
+                JSONObject().put("public_key", E2ee.publicKey(ctx)).put("key_alg", E2ee.ALG))
+        } catch (_: Exception) { }
     }
     if (me == null) {
         LoginScreen(prefs, onError = { error = it }) { user -> me = user }
@@ -198,15 +213,26 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
     var showAdd by remember { mutableStateOf(false) }
     var showGroup by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     suspend fun loadChats() {
         val arr = JSONArray(Api.call("GET", "/chats"))
         chats = List(arr.length()) { i ->
             val o = arr.getJSONObject(i)
+            val lastMsg = if (o.isNull("last_message")) null else o.getJSONObject("last_message")
+            val peer = o.optJSONArray("members")?.optJSONObject(0)
             ChatItem(o.optInt("id"), o.optString("kind"), o.optString("title"),
-                if (o.isNull("last_message")) "" else o.getJSONObject("last_message").optString("body"),
-                o.optInt("unread"))
+                when {
+                    lastMsg == null -> ""
+                    lastMsg.optBoolean("encrypted") -> "\uD83D\uDD12 Encrypted message"
+                    else -> lastMsg.optString("body")
+                },
+                o.optInt("unread"),
+                lastMsg?.optString("created_at")?.substringAfter("T")?.take(5) ?: "",
+                peer?.optInt("id") ?: 0,
+                if (peer == null || peer.isNull("public_key")) null else peer.optString("public_key"),
+                peer?.optBoolean("is_online") ?: false)
         }
     }
     suspend fun loadContacts() {
@@ -234,6 +260,10 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                     IconButton(onClick = { showAdd = true }) { Icon(Icons.Default.PersonAdd, null, tint = Color.White) }
                 })
         },
+        floatingActionButton = {
+            if (tab == 0) FloatingActionButton(onClick = { tab = 1 }, containerColor = Blue,
+                shape = CircleShape) { Icon(Icons.Default.Edit, "New message", tint = Color.White) }
+        },
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.Chat, null) },
@@ -247,20 +277,42 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
     ) { pad ->
         Box(Modifier.padding(pad)) {
             when (tab) {
-                0 -> if (chats.isEmpty()) Empty("No chats yet. Start from Contacts.")
-                     else LazyColumn {
-                        items(chats) { c ->
+                0 -> Column {
+                        OutlinedTextField(query, { query = it },
+                            placeholder = { Text("Search") },
+                            leadingIcon = { Icon(Icons.Default.Search, null) },
+                            singleLine = true, shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp))
+                        val visible = chats.filter { query.isBlank() ||
+                            it.title.contains(query, true) || it.last.contains(query, true) }
+                        if (visible.isEmpty()) Empty("No chats yet. Start from Contacts.")
+                        else LazyColumn {
+                        items(visible) { c ->
                             Row(Modifier.fillMaxWidth().clickable { openChat = c }.padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                Avatar(c.title)
+                                Avatar(c.title, online = c.peerOnline)
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(c.title, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(c.title, fontWeight = FontWeight.Bold, fontSize = 17.sp,
+                                            modifier = Modifier.weight(1f, fill = false), maxLines = 1)
+                                        if (c.peerKey != null) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(Icons.Default.Lock, "End-to-end encrypted",
+                                                tint = Blue, modifier = Modifier.size(14.dp))
+                                        }
+                                    }
                                     Text(c.last, color = Color.Gray, maxLines = 1)
                                 }
-                                if (c.unread > 0) Badge { Text(c.unread.toString()) }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    if (c.lastTime.isNotEmpty()) Text(c.lastTime,
+                                        color = if (c.unread > 0) UnreadGreen else Color.Gray, fontSize = 12.sp)
+                                    if (c.unread > 0) Badge(containerColor = UnreadGreen) {
+                                        Text(c.unread.toString(), color = Color.White) }
+                                }
                             }
-                            HorizontalDivider(color = Color(0xFFEEEEEE))
+                            HorizontalDivider(color = Color(0xFFEEEEEE), modifier = Modifier.padding(start = 78.dp))
+                        }
                         }
                      }
                 1 -> if (contacts.isEmpty()) Empty("No contacts yet. Add one with the button above.")
@@ -293,6 +345,12 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                     Spacer(Modifier.height(12.dp))
                     Text(me.name.ifEmpty { "No name" }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text(me.phone, color = Color.Gray)
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Lock, null, tint = Blue, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Direct chats are end-to-end encrypted", color = Color.Gray, fontSize = 13.sp)
+                    }
                     Spacer(Modifier.height(24.dp))
                     OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
                         Text("Log out", color = Color.Red)
@@ -366,12 +424,18 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
     var input by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val ctx = LocalContext.current
     suspend fun load() {
         val arr = JSONArray(Api.call("GET", "/chats/${chat.id}/messages?limit=100"))
         msgs = List(arr.length()) { i ->
             val o = arr.getJSONObject(i)
+            val enc = o.optBoolean("encrypted")
+            val body = if (enc && chat.peerKey != null)
+                E2ee.decrypt(ctx, chat.peerKey, chat.id, o.optString("body"), o.optString("nonce"))
+                    ?: "\uD83D\uDD12 Encrypted message"
+            else o.optString("body")
             Msg(o.optInt("id"), o.optInt("sender_id"), o.optString("sender_name"),
-                o.optString("body"), o.optString("created_at").substringAfter("T").take(5))
+                body, o.optString("created_at").substringAfter("T").take(5), enc)
         }
         Api.call("POST", "/chats/${chat.id}/read")
         if (msgs.isNotEmpty()) listState.animateScrollToItem(msgs.size - 1)
@@ -388,8 +452,16 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(chat.title, 40); Spacer(Modifier.width(10.dp))
-                    Text(chat.title, fontWeight = FontWeight.Bold)
+                    Avatar(chat.title, 40, online = chat.peerOnline); Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(chat.title, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(when {
+                                chat.kind == "group" -> "group"
+                                chat.peerOnline -> "online"
+                                chat.peerKey != null -> "end-to-end encrypted"
+                                else -> "last seen recently"
+                            }, fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f))
+                    }
                 } },
                 navigationIcon = { IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White) } },
@@ -406,7 +478,11 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                     input = ""
                     scope.launch {
                         try {
-                            Api.call("POST", "/chats/${chat.id}/messages", JSONObject().put("body", body))
+                            val payload = if (chat.kind == "direct" && chat.peerKey != null) {
+                                val (ct, nonce) = E2ee.encrypt(ctx, chat.peerKey, chat.id, body)
+                                JSONObject().put("body", ct).put("encrypted", true).put("nonce", nonce)
+                            } else JSONObject().put("body", body)
+                            Api.call("POST", "/chats/${chat.id}/messages", payload)
                             load()
                         } catch (_: Exception) { input = body }
                     }
@@ -422,15 +498,22 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                 val mine = m.senderId == me.id
                 Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
                     horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
-                    Column(Modifier.widthIn(max = 290.dp).clip(RoundedCornerShape(14.dp))
-                        .background(if (mine) BubbleMe else Color.White).padding(10.dp)) {
+                    Column(Modifier.widthIn(max = 290.dp)
+                        .clip(if (mine) RoundedCornerShape(14.dp, 14.dp, 4.dp, 14.dp)
+                              else RoundedCornerShape(14.dp, 14.dp, 14.dp, 4.dp))
+                        .background(if (mine) BubbleMe else Color.White)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)) {
                         if (!mine && chat.kind == "group")
                             Text(m.senderName, color = Blue, fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold)
                         Text(m.body, fontSize = 16.sp)
-                        Text(m.time + if (mine) " ✓✓" else "", color = Color.Gray,
-                            fontSize = 11.sp,
-                            modifier = Modifier.align(Alignment.End))
+                        Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                            if (m.encrypted) Icon(Icons.Default.Lock, null, tint = Color.Gray,
+                                modifier = Modifier.size(11.dp))
+                            Text(m.time, color = Color.Gray, fontSize = 11.sp)
+                            if (mine) Text(" \u2713\u2713", color = TickBlue, fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

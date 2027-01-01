@@ -60,3 +60,28 @@ def test_invite_required_and_admin():
         assert c.get('/admin/api/stats', headers=ADMIN).json()['chats'] == 2
         with c.websocket_connect(f'/ws?token={t1}') as ws:
             ws.send_json({'type': 'ping'})
+
+def test_e2ee_ciphertext_only_and_security_headers():
+    import base64
+    with TestClient(app) as c:
+        inv = make_invite(c, code='E2EE1', max_uses=2)
+        t1, u1 = login(c, '09120000011', 'A', 'E2EE1')
+        t2, u2 = login(c, '09120000012', 'B', 'E2EE1')
+        h1 = {'Authorization': f'Bearer {t1}'}; h2 = {'Authorization': f'Bearer {t2}'}
+        pub = base64.b64encode(b'\x30' + bytes(90)).decode()
+        assert c.put('/me/public-key', json={'public_key': pub}, headers=h1).status_code == 200
+        assert c.get(f"/users/{u1['id']}/public-key", headers=h2).json()['public_key'] == pub
+        assert c.put('/me/public-key', json={'public_key': 'not-base64!!'}, headers=h1).status_code == 422
+        chat = c.post('/chats/direct', json={'user_id': u2['id']}, headers=h1).json()
+        ct = base64.b64encode(bytes(48)).decode()
+        nonce = base64.b64encode(bytes(12)).decode()
+        r = c.post(f"/chats/{chat['id']}/messages",
+                   json={'body': ct, 'encrypted': True, 'nonce': nonce}, headers=h1)
+        assert r.status_code == 200 and r.json()['encrypted'] and r.json()['body'] == ct
+        # bad nonce / plaintext masquerading as ciphertext is rejected
+        assert c.post(f"/chats/{chat['id']}/messages",
+                      json={'body': 'hello world!', 'encrypted': True, 'nonce': nonce},
+                      headers=h1).status_code == 422
+        page = c.get('/health')
+        assert page.headers.get('x-content-type-options') == 'nosniff'
+        assert page.headers.get('x-frame-options') == 'DENY'

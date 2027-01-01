@@ -1,7 +1,8 @@
-import hashlib, hmac, os, re, secrets
+import base64, hashlib, hmac, os, re, secrets, time
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import jwt
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from pathlib import Path
@@ -34,6 +35,8 @@ class User(Base):
     name = Column(String(120), default="")
     username = Column(String(64), unique=True, nullable=True)
     bio = Column(String(255), default="")
+    public_key = Column(Text, nullable=True)  # base64 X.509 EC P-256 public key, published by device
+    key_alg = Column(String(32), nullable=True)
     is_online = Column(Boolean, default=False)
     last_seen = Column(DateTime, default=now)
     created_at = Column(DateTime, default=now)
@@ -104,7 +107,9 @@ class Message(Base):
     id = Column(Integer, primary_key=True)
     chat_id = Column(Integer, ForeignKey("chats.id"), index=True)
     sender_id = Column(Integer, ForeignKey("users.id"), index=True)
-    body = Column(Text, nullable=False)
+    body = Column(Text, nullable=False)  # plaintext, or base64 AES-GCM ciphertext when encrypted
+    encrypted = Column(Boolean, default=False, index=True)
+    nonce = Column(String(64), nullable=True)  # base64 GCM nonce, never a secret
     reply_to_id = Column(Integer, ForeignKey("messages.id"), nullable=True)
     edited_at = Column(DateTime, nullable=True)
     deleted = Column(Boolean, default=False)
@@ -112,7 +117,29 @@ class Message(Base):
 
 app = FastAPI(title="Faragram API", version="0.1.0")
 app.add_middleware(GZipMiddleware, minimum_size=1024)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_methods=["GET", "POST", "PATCH", "DELETE"],
+                   allow_headers=["Authorization", "Content-Type", "X-Admin-Token"])
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.url.scheme == "https":
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return resp
+
+# In-process sliding-window rate limiter. Single-worker default deployment.
+# For multi-worker production put the same limits in Redis or the reverse proxy.
+_hits: dict[str, deque] = defaultdict(deque)
+def rate_limit(key: str, limit: int, window: int = 3600):
+    now_ts = time.monotonic(); q = _hits[key]
+    while q and q[0] <= now_ts - window: q.popleft()
+    if len(q) >= limit: raise HTTPException(429, "rate_limited")
+    q.append(now_ts)
 
 @app.on_event("startup")
 def startup(): Base.metadata.create_all(engine)
@@ -130,8 +157,10 @@ def norm_phone(p: str) -> str:
     return p
 
 def make_token(u: User) -> str:
-    return jwt.encode({"sub": str(u.id), "phone": u.phone,
-                       "exp": datetime.now(timezone.utc) + timedelta(days=30)}, SECRET, algorithm="HS256")
+    now_utc = datetime.now(timezone.utc)
+    return jwt.encode({"sub": str(u.id), "phone": u.phone, "iss": "faragram",
+                       "iat": now_utc, "jti": secrets.token_hex(8),
+                       "exp": now_utc + timedelta(days=30)}, SECRET, algorithm="HS256")
 
 def current_user(authorization: str = Header(default=""), s=Depends(db)) -> User:
     if not authorization.startswith("Bearer "): raise HTTPException(401, "توکن لازم است")
@@ -143,12 +172,14 @@ def current_user(authorization: str = Header(default=""), s=Depends(db)) -> User
 
 def user_json(u): return {"id": u.id, "phone": u.phone, "name": u.name, "username": u.username,
                           "bio": u.bio, "is_online": bool(u.is_online),
-                          "last_seen": u.last_seen.isoformat() if u.last_seen else None}
+                          "last_seen": u.last_seen.isoformat() if u.last_seen else None,
+                          "public_key": u.public_key, "key_alg": u.key_alg}
 def msg_json(m, s):
     sender = s.get(User, m.sender_id)
     return {"id": m.id, "chat_id": m.chat_id, "sender_id": m.sender_id,
             "sender_name": sender.name if sender else "", "body": "" if m.deleted else m.body,
             "reply_to_id": m.reply_to_id, "deleted": bool(m.deleted),
+            "encrypted": bool(m.encrypted), "nonce": m.nonce,
             "created_at": m.created_at.isoformat() if m.created_at else None}
 
 class PhoneIn(BaseModel): phone: str; invite_code: str = ""
@@ -157,7 +188,14 @@ class ProfileIn(BaseModel): name: str = ""; username: str | None = None; bio: st
 class ContactIn(BaseModel): phone: str; name: str = ""
 class DirectIn(BaseModel): user_id: int | None = None; phone: str | None = None
 class GroupIn(BaseModel): title: str; member_ids: list[int] = Field(default_factory=list)
-class MessageIn(BaseModel): body: str; reply_to_id: int | None = None
+class MessageIn(BaseModel):
+    body: str = Field(max_length=65536)
+    reply_to_id: int | None = None
+    encrypted: bool = False
+    nonce: str | None = Field(default=None, max_length=64)
+class PublicKeyIn(BaseModel):
+    public_key: str = Field(min_length=40, max_length=4096)
+    key_alg: str = "ECDH-P256-HKDF-SHA256-AES256GCM"
 class InviteIn(BaseModel):
     code: str = ""; note: str = ""; max_uses: int = 1; expires_days: int | None = None
 class AdminLoginIn(BaseModel): password: str
@@ -192,14 +230,16 @@ def require_admin(x_admin_token: str = Header(default=""), authorization: str = 
 def health(): return {"ok": True, "service": "faragram", "dev_mode": DEV_MODE}
 
 @app.post("/auth/request-otp")
-def request_otp(data: PhoneIn, s=Depends(db)):
+def request_otp(data: PhoneIn, request: Request, s=Depends(db)):
     phone = norm_phone(data.phone)
+    rate_limit(f"otp-phone:{phone}", int(os.getenv("OTP_PER_PHONE_HOUR", "10")))
+    rate_limit(f"otp-ip:{request.client.host if request.client else '?'}", int(os.getenv("OTP_PER_IP_HOUR", "30")))
     existing = s.scalar(select(User.id).where(User.phone == phone))
     invite_code = (data.invite_code or "").strip()
     if not existing and not valid_invite(s, invite_code):
         raise HTTPException(403, "invite_required")
     code = f"{secrets.randbelow(100000):05d}"
-    s.add(Otp(phone=phone, code_hash=hashlib.sha256((phone+code).encode()).hexdigest(),
+    s.add(Otp(phone=phone, code_hash=hmac.new(SECRET.encode(), (phone+code).encode(), hashlib.sha256).hexdigest(),
               expires_at=now()+timedelta(seconds=OTP_TTL),
               invite_code=None if existing else invite_code))
     s.commit()
@@ -215,7 +255,7 @@ def verify_otp(data: VerifyIn, s=Depends(db)):
     if not otp or otp.expires_at < now(): raise HTTPException(400, "کد منقضی شده است")
     if otp.attempts >= 5: raise HTTPException(429, "تلاش بیش از حد")
     otp.attempts += 1
-    digest = hashlib.sha256((phone+data.code.strip()).encode()).hexdigest()
+    digest = hmac.new(SECRET.encode(), (phone+data.code.strip()).encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(digest, otp.code_hash):
         s.commit(); raise HTTPException(400, "کد اشتباه است")
     otp.used = True
@@ -243,6 +283,23 @@ def update_me(data: ProfileIn, u: User = Depends(current_user), s=Depends(db)):
         if other: raise HTTPException(409, "نام کاربری گرفته شده است")
         u.username = un
     s.commit(); return user_json(u)
+
+@app.put("/me/public-key")
+def publish_public_key(data: PublicKeyIn, u: User = Depends(current_user), s=Depends(db)):
+    # Server stores only the public half. It can never derive the shared secret.
+    try: raw = base64.b64decode(data.public_key, validate=True)
+    except Exception: raise HTTPException(422, "invalid_public_key")
+    if not (40 <= len(raw) <= 1024): raise HTTPException(422, "invalid_public_key")
+    if data.key_alg != "ECDH-P256-HKDF-SHA256-AES256GCM":
+        raise HTTPException(422, "unsupported_key_alg")
+    u.public_key, u.key_alg = data.public_key, data.key_alg
+    s.commit(); return {"ok": True, "key_alg": u.key_alg}
+
+@app.get("/users/{user_id}/public-key")
+def get_public_key(user_id: int, u: User = Depends(current_user), s=Depends(db)):
+    target = s.get(User, user_id)
+    if not target: raise HTTPException(404, "user_not_found")
+    return {"user_id": target.id, "public_key": target.public_key, "key_alg": target.key_alg}
 
 @app.get("/users/search")
 def search_users(q: str, limit: int = Query(30, ge=1, le=100), u: User = Depends(current_user), s=Depends(db)):
@@ -352,7 +409,17 @@ hub = Hub()
 async def send_message(chat_id: int, data: MessageIn, u: User = Depends(current_user), s=Depends(db)):
     require_member(s, chat_id, u.id)
     if not data.body.strip(): raise HTTPException(422, "پیام خالی است")
-    m = Message(chat_id=chat_id, sender_id=u.id, body=data.body.strip(), reply_to_id=data.reply_to_id)
+    if data.encrypted:
+        # E2EE: body must be base64 ciphertext and a base64 nonce must be present.
+        # The server stores and relays both verbatim and holds no decryption key.
+        try:
+            ct = base64.b64decode(data.body, validate=True)
+            nonce_raw = base64.b64decode(data.nonce or "", validate=True)
+        except Exception: raise HTTPException(422, "invalid_ciphertext")
+        if len(ct) < 17 or len(nonce_raw) != 12: raise HTTPException(422, "invalid_ciphertext")
+    m = Message(chat_id=chat_id, sender_id=u.id, body=data.body.strip(),
+                reply_to_id=data.reply_to_id, encrypted=data.encrypted,
+                nonce=data.nonce if data.encrypted else None)
     s.add(m); s.commit()
     payload = {"type": "message", "message": msg_json(m, s)}
     member_ids = [x.user_id for x in s.scalars(select(Member).where(Member.chat_id == chat_id)).all()]
@@ -400,7 +467,8 @@ def admin_panel():
     return HTMLResponse(html, headers={"Cache-Control": "public, max-age=3600"})
 
 @app.post("/admin/api/login")
-def admin_login(data: AdminLoginIn):
+def admin_login(data: AdminLoginIn, request: Request):
+    rate_limit(f"admin:{request.client.host if request.client else '?'}", 20, 900)
     if not ADMIN_TOKEN or not ADMIN_PASSWORD:
         raise HTTPException(503, "Admin panel disabled: set ADMIN_TOKEN and ADMIN_PASSWORD")
     if not hmac.compare_digest(data.password, ADMIN_PASSWORD):
