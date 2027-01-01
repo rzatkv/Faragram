@@ -1,0 +1,4 @@
+-- run once on existing MySQL 9
+ALTER TABLE users ADD COLUMN last_name VARCHAR(120) DEFAULT '';
+ALTER TABLE users ADD COLUMN photo MEDIUMTEXT NULL;
+ALTER TABLE users ADD COLUMN settings TEXT NULL;

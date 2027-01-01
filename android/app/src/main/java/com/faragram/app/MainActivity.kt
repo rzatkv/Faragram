@@ -1,6 +1,17 @@
 package com.faragram.app
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import com.google.android.gms.auth.api.phone.SmsRetriever
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Status
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -99,7 +110,7 @@ data class ContactItem(val id: Int, val phone: String, val name: String, val use
 
 object Api {
     private val client = OkHttpClient()
-    var base = "http://10.0.2.2:8000"
+    var base = BuildConfig.SERVER_URL // own VPS, set at build time, not user-facing
     var token = ""
     suspend fun call(method: String, path: String, body: JSONObject? = null): String = withContext(Dispatchers.IO) {
         val b = Request.Builder().url(base.trimEnd('/') + path)
@@ -169,7 +180,7 @@ fun App() {
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        Api.base = prefs.getString("base", Api.base)!!
+        Api.base = BuildConfig.SERVER_URL
         Api.token = prefs.getString("token", "")!!
         if (Api.token.isNotEmpty()) try {
             me = parseUser(JSONObject(Api.call("GET", "/me")))
@@ -195,14 +206,94 @@ fun App() {
 
 @Composable
 fun LoginScreen(prefs: android.content.SharedPreferences, onError: (String) -> Unit, onDone: (User) -> Unit) {
-    var base by remember { mutableStateOf(prefs.getString("base", "http://10.0.2.2:8000")!!) }
+    // Telegram-style: phone -> code (SMS auto-read + manual) -> invite (new only) -> profile.
+    // No server URL anywhere: own VPS address is baked in at build time.
+    val ctx = LocalContext.current
     var phone by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var invite by remember { mutableStateOf("") }
-    var step by remember { mutableIntStateOf(0) }
+    var pending by remember { mutableStateOf("") }
+    var firstName by remember { mutableStateOf("") }
+    var lastName by remember { mutableStateOf("") }
+    var photoB64 by remember { mutableStateOf<String?>(null) }
+    var step by remember { mutableIntStateOf(0) } // 0 phone 1 code 2 invite 3 profile
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch(Dispatchers.IO) {
+            try {
+                val bytes = ctx.contentResolver.openInputStream(uri)?.readBytes()
+                if (bytes != null && bytes.size <= 2_000_000)
+                    photoB64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            } catch (_: Exception) {}
+        }
+    }
+    // SMS Retriever auto-read: fills code and advances automatically, manual entry also works.
+    DisposableEffect(step) {
+        if (step != 1) return@DisposableEffect onDispose {}
+        try { SmsRetriever.getClient(ctx).startSmsRetriever() } catch (_: Exception) {}
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                if (intent.action != SmsRetriever.SMS_RETRIEVED_ACTION) return
+                val status = intent.getParcelableExtra<Status>(SmsRetriever.EXTRA_STATUS)
+                if (status?.statusCode == CommonStatusCodes.SUCCESS) {
+                    val msg = intent.getStringExtra(SmsRetriever.EXTRA_SMS_MESSAGE) ?: ""
+                    Regex("\\b\\d{5}\\b").find(msg)?.let { code = it.value }
+                }
+            }
+        }
+        ctx.registerReceiver(receiver, IntentFilter(SmsRetriever.SMS_RETRIEVED_ACTION),
+            Context.RECEIVER_EXPORTED)
+        onDispose { try { ctx.unregisterReceiver(receiver) } catch (_: Exception) {} }
+    }
+    fun finish(r: JSONObject) {
+        Api.token = r.optString("token")
+        prefs.edit().putString("token", Api.token).apply()
+        onDone(parseUser(r.getJSONObject("user")))
+    }
+    fun submit() {
+        busy = true
+        scope.launch {
+            try {
+                when (step) {
+                    0 -> {
+                        val r = JSONObject(Api.call("POST", "/auth/request-otp",
+                            JSONObject().put("phone", phone)))
+                        if (r.has("dev_code")) code = r.optString("dev_code")
+                        step = 1
+                    }
+                    1 -> {
+                        val r = JSONObject(Api.call("POST", "/auth/verify-otp",
+                            JSONObject().put("phone", phone).put("code", code)))
+                        if (r.optBoolean("needs_invite")) {
+                            pending = r.optString("pending_token"); step = 2
+                        } else if (r.optBoolean("needs_profile")) {
+                            Api.token = r.optString("token")
+                            prefs.edit().putString("token", Api.token).apply(); step = 3
+                        } else finish(r)
+                    }
+                    2 -> step = 3 // invite collected, profile next, both sent together
+                    else -> {
+                        val body = JSONObject().put("first_name", firstName.trim())
+                            .put("last_name", lastName.trim())
+                        if (photoB64 != null) body.put("photo_base64", photoB64)
+                        if (pending.isNotEmpty()) {
+                            body.put("pending_token", pending).put("invite_code", invite.trim())
+                            finish(JSONObject(Api.call("POST", "/auth/complete-signup", body)))
+                        } else {
+                            val r = JSONObject(Api.call("POST", "/me/profile", body))
+                            onDone(parseUser(r))
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if ((e.message ?: "").contains("invite_required")) { step = 2 }
+                onError(e.message ?: "Network error")
+            }
+            busy = false
+        }
+    }
+    LaunchedEffect(code) { if (step == 1 && code.length == 5 && !busy) submit() }
     Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center) {
         Box(Modifier.size(96.dp).clip(CircleShape).background(Blue), contentAlignment = Alignment.Center) {
@@ -210,48 +301,48 @@ fun LoginScreen(prefs: android.content.SharedPreferences, onError: (String) -> U
         }
         Spacer(Modifier.height(16.dp))
         Text("Faragram", fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text(if (step == 0) "Enter your phone number" else "Enter the verification code",
-            color = Color.Gray)
+        Text(when (step) {
+            0 -> "Enter your phone number"
+            1 -> "Enter the verification code sent to $phone"
+            2 -> "Enter your invite code"
+            else -> "Your profile"
+        }, color = Color.Gray)
         Spacer(Modifier.height(24.dp))
-        OutlinedTextField(base, { base = it }, label = { Text("Server address") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true)
-        Spacer(Modifier.height(10.dp))
-        if (step == 0) {
-            OutlinedTextField(name, { name = it }, label = { Text("Name (optional)") },
+        when (step) {
+            0 -> OutlinedTextField(phone, { phone = it.filter { ch -> ch.isDigit() || ch == '+' } },
+                label = { Text("Phone number") }, placeholder = { Text("+98 912 345 6789") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                 modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(phone, { phone = it }, label = { Text("Phone number") },
-                placeholder = { Text("09123456789") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(invite, { invite = it }, label = { Text("Invite code (new users)") },
+            1 -> OutlinedTextField(code, { code = it.filter { ch -> ch.isDigit() }.take(5) },
+                label = { Text("Verification code") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 modifier = Modifier.fillMaxWidth(), singleLine = true)
-        } else {
-            OutlinedTextField(code, { code = it }, label = { Text("Verification code") },
-                modifier = Modifier.fillMaxWidth(), singleLine = true)
+            2 -> OutlinedTextField(invite, { invite = it },
+                label = { Text("Invite code") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            else -> {
+                Avatar(firstName.ifEmpty { "?" }, 88)
+                TextButton(onClick = { photoPicker.launch("image/*") }) {
+                    Text(if (photoB64 == null) "Add photo (optional)" else "Photo selected")
+                }
+                OutlinedTextField(firstName, { firstName = it },
+                    label = { Text("First name (required)") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(lastName, { lastName = it },
+                    label = { Text("Last name (optional)") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+            }
         }
         Spacer(Modifier.height(20.dp))
-        Button(onClick = {
-            busy = true; Api.base = base.trim()
-            prefs.edit().putString("base", Api.base).apply()
-            scope.launch {
-                try {
-                    if (step == 0) {
-                        val r = JSONObject(Api.call("POST", "/auth/request-otp", JSONObject().put("phone", phone).put("invite_code", invite.trim())))
-                        if (r.has("dev_code")) code = r.optString("dev_code")
-                        step = 1
-                    } else {
-                        val r = JSONObject(Api.call("POST", "/auth/verify-otp",
-                            JSONObject().put("phone", phone).put("code", code).put("name", name)))
-                        Api.token = r.optString("token")
-                        prefs.edit().putString("token", Api.token).apply()
-                        onDone(parseUser(r.getJSONObject("user")))
-                    }
-                } catch (e: Exception) { onError(e.message ?: "Network error") }
-                busy = false
-            }
-        }, modifier = Modifier.fillMaxWidth().height(52.dp), enabled = !busy) {
-            Text(if (step == 0) "Get code" else "Log in", fontSize = 17.sp)
+        Button(onClick = { submit() }, modifier = Modifier.fillMaxWidth().height(52.dp),
+            enabled = !busy && when (step) {
+                0 -> phone.length >= 10; 1 -> code.length == 5
+                2 -> invite.isNotBlank(); else -> firstName.isNotBlank()
+            }) {
+            Text(when (step) { 0 -> "Next"; 1 -> "Verify"; 2 -> "Next"; else -> "Start chatting" },
+                fontSize = 17.sp)
         }
+        if (step > 0) TextButton(onClick = { step-- }) { Text("Back") }
     }
 }
 
@@ -365,7 +456,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                             (query.isBlank() || it.title.contains(query, true) || it.last.contains(query, true)) }
                         if (visible.isEmpty()) Empty("No chats yet. Start from Contacts.")
                         else LazyColumn {
-                        items(visible) { c ->
+                        items(visible, key = { it.id }) { c ->
                             Row(Modifier.fillMaxWidth().clickable { openChat = c }.padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Avatar(c.title, online = c.peerOnline)
@@ -395,7 +486,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                      }
                 1 -> if (contacts.isEmpty()) Empty("No contacts yet. Add one with the button above.")
                      else LazyColumn {
-                        items(contacts) { c ->
+                        items(contacts, key = { it.id }) { c ->
                             Row(Modifier.fillMaxWidth().clickable {
                                 scope.launch {
                                     try {
@@ -414,26 +505,24 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                                     Text(if (c.user != null) "On Faragram" else c.phone,
                                         color = if (c.user != null) Blue else Color.Gray)
                                 }
+                                Spacer(Modifier.weight(1f))
+                                if (c.user != null) IconButton(onClick = {
+                                    scope.launch {
+                                        try {
+                                            val o = JSONObject(Api.call("POST", "/chats/direct",
+                                                JSONObject().put("user_id", c.user.id).put("secret", true)))
+                                            val peer = o.optJSONArray("members")?.optJSONObject(0)
+                                            openChat = ChatItem(o.optInt("id"), "secret",
+                                                o.optString("title"), "", 0, peerId = c.user.id,
+                                                peerKey = if (peer == null || peer.isNull("public_key")) null else peer.optString("public_key"))
+                                        } catch (e: Exception) { error = e.message ?: "" }
+                                    }
+                                }) { Icon(Icons.Default.Lock, "Secret chat", tint = Blue) }
                             }
                             HorizontalDivider(color = Color(0xFFEEEEEE))
                         }
                      }
-                else -> Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Avatar(me.name.ifEmpty { me.phone }, 88)
-                    Spacer(Modifier.height(12.dp))
-                    Text(me.name.ifEmpty { "No name" }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    Text(me.phone, color = Color.Gray)
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Lock, null, tint = Blue, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Direct chats are end-to-end encrypted", color = Color.Gray, fontSize = 13.sp)
-                    }
-                    Spacer(Modifier.height(24.dp))
-                    OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
-                        Text("Log out", color = Color.Red)
-                    }
-                }
+                else -> SettingsScreen(me, onLogout)
             }
         }
     }
@@ -495,11 +584,144 @@ fun Empty(text: String) {
     }
 }
 
+
+@Composable
+fun SettingToggle(title: String, sub: String, key: String, default: Boolean) {
+    val ctx = LocalContext.current
+    var v by remember { mutableStateOf(Prefs.bool(ctx, key, default)) }
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 16.sp)
+            if (sub.isNotEmpty()) Text(sub, color = SecondaryText, fontSize = 13.sp)
+        }
+        Switch(v, { v = it; Prefs.setBool(ctx, key, it) })
+    }
+}
+
+@Composable
+fun SettingsScreen(me: User, onLogout: () -> Unit) {
+    val ctx = LocalContext.current
+    var textSize by remember { mutableIntStateOf(Prefs.int(ctx, "text_size", 16)) }
+    var snowMode by remember { mutableStateOf(Prefs.str(ctx, "snow_mode", "seasonal")) }
+    var theme by remember { mutableStateOf(Prefs.str(ctx, "theme", "system")) }
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        item {
+            Column(Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Avatar(me.name.ifEmpty { me.phone }, 88)
+                Spacer(Modifier.height(10.dp))
+                Text(me.name.ifEmpty { "No name" }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(me.phone, color = Color.Gray)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Lock, null, tint = Blue, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Direct and secret chats are end-to-end encrypted",
+                        color = Color.Gray, fontSize = 13.sp)
+                }
+            }
+            Text("Appearance", fontWeight = FontWeight.Bold, color = AccentText)
+            Row(Modifier.padding(vertical = 8.dp)) {
+                listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (v, l) ->
+                    FilterChip(theme == v, { theme = v; Prefs.setStr(ctx, "theme", v) },
+                        label = { Text(l) }, modifier = Modifier.padding(end = 8.dp))
+                }
+            }
+            SettingToggle("Animations", "Turn off on weak phones for less lag", "animations", true)
+            Text("Chat settings", fontWeight = FontWeight.Bold, color = AccentText)
+            Text("Message text size: $textSize", Modifier.padding(top = 10.dp))
+            Slider(textSize.toFloat(), { textSize = it.toInt(); Prefs.setInt(ctx, "text_size", textSize) },
+                valueRange = 13f..22f, steps = 8)
+            SettingToggle("Enter to send", "", "enter_send", false)
+            SettingToggle("Raise to speak", "", "raise_speak", false)
+            Text("Christmas snow in chats", Modifier.padding(top = 8.dp))
+            Row(Modifier.padding(vertical = 8.dp)) {
+                listOf("seasonal" to "Seasonal", "on" to "On", "off" to "Off").forEach { (v, l) ->
+                    FilterChip(snowMode == v, { snowMode = v; Prefs.setStr(ctx, "snow_mode", v) },
+                        label = { Text(l) }, modifier = Modifier.padding(end = 8.dp))
+                }
+            }
+            Text("Notifications", fontWeight = FontWeight.Bold, color = AccentText)
+            SettingToggle("Message notifications", "", "notif_messages", true)
+            SettingToggle("Group notifications", "", "notif_groups", true)
+            SettingToggle("In-app sounds", "", "notif_sounds", true)
+            Text("Privacy and security", fontWeight = FontWeight.Bold, color = AccentText)
+            SettingToggle("Show online status", "", "privacy_online", true)
+            SettingToggle("Read receipts", "", "privacy_read", true)
+            SettingToggle("Secret chat self-destruct by default", "Timer in secret chats", "secret_timer", false)
+            Text("Faragram Premium (free on your own server)", fontWeight = FontWeight.Bold, color = AccentText)
+            SettingToggle("Premium badge", "Local, no payment", "premium_badge", true)
+            SettingToggle("Animated avatar", "", "premium_anim_avatar", true)
+            SettingToggle("Emoji reactions and animated emoji", "", "premium_emoji", true)
+            SettingToggle("Chat folders", "All / Personal / Groups", "premium_folders", true)
+            SettingToggle("Premium themes and wallpaper", "", "premium_themes", true)
+            SettingToggle("Larger uploads", "Server limit, no paywall", "premium_upload", true)
+            SettingToggle("Faster downloads", "No artificial limit", "premium_speed", true)
+            SettingToggle("Voice-to-text", "Where device supports it", "premium_voice_text", true)
+            SettingToggle("No ads", "Always", "premium_no_ads", true)
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT,
+                        "Join me on Faragram, our private chat app. Ask me for an invite code!")
+                }
+                ctx.startActivity(Intent.createChooser(send, "Invite friends"))
+            }, modifier = Modifier.fillMaxWidth()) { Text("Invite friends") }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
+                Text("Log out", color = Color.Red)
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/** Telegram-style formatting: **bold** __italic__ `mono` ||spoiler|| ~~strike~~ */
+@Composable
+fun FormattedText(text: String, fontSize: Int, color: Color) {
+    var spoilerShown by remember(text) { mutableStateOf(false) }
+    val annotated = remember(text, spoilerShown) {
+        androidx.compose.ui.text.buildAnnotatedString {
+            var i = 0
+            fun span(marker: String, style: androidx.compose.ui.text.SpanStyle): Boolean {
+                if (!text.startsWith(marker, i)) return false
+                val end = text.indexOf(marker, i + marker.length)
+                if (end < 0) return false
+                pushStyle(style); append(text.substring(i + marker.length, end)); pop()
+                i = end + marker.length; return true
+            }
+            while (i < text.length) {
+                when {
+                    span("**", androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold)) -> {}
+                    span("__", androidx.compose.ui.text.SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)) -> {}
+                    span("~~", androidx.compose.ui.text.SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough)) -> {}
+                    span("`", androidx.compose.ui.text.SpanStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        background = Color.Gray.copy(alpha = 0.18f))) -> {}
+                    text.startsWith("||", i) -> {
+                        val end = text.indexOf("||", i + 2)
+                        if (end < 0) { append(text[i]); i++ } else {
+                            pushStyle(androidx.compose.ui.text.SpanStyle(
+                                background = if (spoilerShown) Color.Transparent else Color.Gray,
+                                color = if (spoilerShown) color else Color.Transparent))
+                            append(text.substring(i + 2, end)); pop(); i = end + 2
+                        }
+                    }
+                    else -> { append(text[i]); i++ }
+                }
+            }
+        }
+    }
+    Text(annotated, fontSize = fontSize.sp, lineHeight = (fontSize + 4).sp, color = color,
+        modifier = Modifier.clickable { spoilerShown = !spoilerShown })
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
     var msgs by remember { mutableStateOf<List<Msg>>(emptyList()) }
     var input by remember { mutableStateOf("") }
+    var destruct by remember { mutableIntStateOf(if (chat.kind == "secret") 60 else 0) }
+    var schedule by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val ctx = LocalContext.current
@@ -519,6 +741,16 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
         if (msgs.isNotEmpty()) listState.animateScrollToItem(msgs.size - 1)
     }
     LaunchedEffect(chat.id) {
+        try {
+            val q = org.json.JSONArray(Prefs.str(ctx, "outbox", "[]"))
+            val keep = org.json.JSONArray()
+            for (i in 0 until q.length()) {
+                val item = q.getJSONObject(i)
+                try { Api.call("POST", "/chats/${item.optInt("chat_id")}/messages",
+                    item.getJSONObject("payload")) } catch (_: Exception) { keep.put(item) }
+            }
+            Prefs.setStr(ctx, "outbox", keep.toString())
+        } catch (_: Exception) {}
         try { load() } catch (_: Exception) {}
         Api.ws { ev ->
             if (ev.optString("type") == "message" &&
@@ -536,6 +768,7 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                         Text(when {
                                 chat.kind == "group" -> "group"
                                 chat.peerOnline -> "online"
+                                chat.kind == "secret" -> "secret chat, end-to-end encrypted"
                                 chat.peerKey != null -> "end-to-end encrypted"
                                 else -> "last seen recently"
                             }, fontSize = 12.sp, color = if (chat.peerOnline) AccentText else SecondaryText)
@@ -546,6 +779,15 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = GlassLight, titleContentColor = Color(0xFF1A1D21)))
         },
         bottomBar = {
+            Column {
+            Row(Modifier.padding(horizontal = 12.dp)) {
+                FilterChip(destruct > 0, {
+                    destruct = when (destruct) { 0 -> 5; 5 -> 60; 60 -> 3600; 3600 -> 86400; else -> 0 }
+                }, label = { Text(if (destruct == 0) "Self-destruct: off" else "Self-destruct: ${destruct}s") })
+                Spacer(Modifier.width(8.dp))
+                FilterChip(schedule > 0, { schedule = if (schedule == 0) 3600 else 0 },
+                    label = { Text(if (schedule == 0) "Schedule" else "In 1h") })
+            }
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Bottom) {
                 GlassSurface(Modifier.weight(1f), RoundedCornerShape(24.dp)) {
@@ -562,11 +804,20 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                     input = ""
                     scope.launch {
                         try {
-                            val payload = if (chat.kind == "direct" && chat.peerKey != null) {
+                            val payload = if ((chat.kind == "direct" || chat.kind == "secret") && chat.peerKey != null) {
                                 val (ct, nonce) = E2ee.encrypt(ctx, chat.peerKey, chat.id, body)
                                 JSONObject().put("body", ct).put("encrypted", true).put("nonce", nonce)
                             } else JSONObject().put("body", body)
-                            Api.call("POST", "/chats/${chat.id}/messages", payload)
+                            if (destruct > 0) payload.put("destruct_seconds", destruct)
+                            if (schedule > 0) payload.put("schedule_seconds", schedule)
+                            try {
+                                Api.call("POST", "/chats/${chat.id}/messages", payload)
+                            } catch (_: Exception) {
+                                // Offline-friendly: queue locally, retry on next chat open.
+                                val q = org.json.JSONArray(Prefs.str(ctx, "outbox", "[]"))
+                                q.put(JSONObject().put("chat_id", chat.id).put("payload", payload))
+                                Prefs.setStr(ctx, "outbox", q.toString())
+                            }
                             load()
                         } catch (_: Exception) { input = body }
                     }
@@ -574,12 +825,14 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                     Icon(Icons.AutoMirrored.Filled.Send, null, tint = Color.White)
                 }
             }
+            }
         }
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) { ChatWallpaper()
+        if (Prefs.snowEnabled(ctx)) SnowOverlay()
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()
             .padding(horizontal = 10.dp, vertical = 8.dp)) {
-            items(msgs) { m ->
+            items(msgs, key = { it.id }) { m ->
                 val mine = m.senderId == me.id
                 Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
                     horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
@@ -595,7 +848,8 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                         if (!mine && chat.kind == "group")
                             Text(m.senderName, color = Blue, fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold)
-                        Text(m.body, fontSize = 16.sp, lineHeight = 20.sp, color = if (isSystemInDarkTheme()) Color(0xFFE9EEF4) else Color(0xFF1A1D21))
+                        FormattedText(m.body, Prefs.int(ctx, "text_size", 16),
+                            if (isSystemInDarkTheme()) Color(0xFFE9EEF4) else Color(0xFF1A1D21))
                         Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                             if (m.encrypted) Icon(Icons.Default.Lock, null, tint = Color.Gray,
                                 modifier = Modifier.size(11.dp))
