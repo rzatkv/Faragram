@@ -82,10 +82,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                MaterialTheme(
-                    colorScheme = lightColorScheme(primary = Blue)
-                    )
-                ) { App() }
+                MaterialTheme(colorScheme = lightColorScheme(primary = Blue)) { App() }
             }
         }
     }
