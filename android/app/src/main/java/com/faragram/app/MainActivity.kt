@@ -690,7 +690,7 @@ fun SettingsScreen(me: User, onLogout: () -> Unit) {
             SettingToggle("Show online status", "", "privacy_online", true)
             SettingToggle("Read receipts", "", "privacy_read", true)
             SettingToggle("Secret chat self-destruct by default", "Timer in secret chats", "secret_timer", false)
-            Text("Faragram Premium (free on your own server)", fontWeight = FontWeight.Bold, color = AccentText)
+            Text("Faragram Premium (admin-controlled, per user)", fontWeight = FontWeight.Bold, color = AccentText)
             SettingToggle("Premium badge", "Local, no payment", "premium_badge", true)
             SettingToggle("Animated avatar", "", "premium_anim_avatar", true)
             SettingToggle("Emoji reactions and animated emoji", "", "premium_emoji", true)

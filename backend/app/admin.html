@@ -42,6 +42,9 @@ tr{border:1px solid #edf1f6;border-radius:14px;margin-bottom:10px;padding:8px}td
 <label><span data-i="expDays">انقضا (روز، خالی = بدون انقضا)</span><input id="invDays" type="number" min="1"></label>
 <button data-i="create">ساخت</button></form><p class="msg" id="invMsg"></p></section>
 
+<section class="card"><h2>تنظیمات / Settings</h2>
+<label>حد فایل (GB, حداکثر 4) <input id="fileLimit" type="number" min="0.1" max="4" step="0.5" value="2"></label>
+<div id="featureFlags"></div><button onclick="saveSettings()">ذخیره / Save</button></section>
 <section class="card"><h2 data-i="invites">کدهای دعوت</h2><div id="inviteList"></div></section>
 <section class="card"><h2 data-i="users">کاربران</h2>
 <form class="row" id="searchForm"><label><span data-i="search">جستجو</span><input id="q"></label>
@@ -96,7 +99,12 @@ $("userList").innerHTML=`<table><thead><tr><th>${t("name")}</th><th>${t("phone")
 <th>${t("username")}</th><th>${t("joined")}</th></tr></thead><tbody>`+
 users.map(u=>`<tr><td>${u.name||"-"}</td><td dir="ltr">${u.phone}</td>
 <td dir="ltr">${u.username?"@"+u.username:"-"}</td><td>${(u.created_at||"").slice(0,10)}</td></tr>`).join("")+"</tbody></table>";}
-async function load(){try{const s=await api("/admin/api/stats");
+async function saveSettings(){const feats={};document.querySelectorAll("[data-feat]").forEach(e=>feats[e.dataset.feat]=e.value);
+await api("/admin/api/settings",{method:"PUT",body:JSON.stringify({file_limit_gb:parseFloat($("fileLimit").value),features:feats})});load();}
+async function togglePremium(id,on){await api(`/admin/api/users/${id}/premium`,{method:"POST",body:JSON.stringify({is_premium:on})});loadUsers();}
+async function loadSettings(){try{const st=await api("/admin/api/settings");$("fileLimit").value=st.file_limit_gb;
+$("featureFlags").innerHTML=Object.entries(st.features).map(([k,v])=>`<label>${k} <select data-feat="${k}"><option ${v=="free"?"selected":""}>free</option><option ${v=="premium"?"selected":""}>premium</option></select></label>`).join("");}catch(e){}}
+async function load(){loadSettings();try{const s=await api("/admin/api/stats");
 const cards=[["usersN",s.users],["chats",s.chats],["groups",s.groups],["messages",s.messages],
 ["invitesN",s.invites],["activeInvites",s.invites_active],["online",s.online]];
 $("stats").innerHTML=cards.map(([k,v])=>`<div class="card stat"><b>${v}</b>${t(k)}</div>`).join("");

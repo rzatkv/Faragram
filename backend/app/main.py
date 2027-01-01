@@ -2,7 +2,8 @@ import base64, hashlib, hmac, os, re, secrets, time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import jwt
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from pathlib import Path
@@ -41,6 +42,7 @@ class User(Base):
     public_key = Column(Text, nullable=True)  # base64 X.509 EC P-256 public key, published by device
     key_alg = Column(String(32), nullable=True)
     is_online = Column(Boolean, default=False)
+    is_premium = Column(Boolean, default=False)
     last_seen = Column(DateTime, default=now)
     created_at = Column(DateTime, default=now)
 
@@ -135,6 +137,13 @@ class PollVote(Base):
     __tablename__="poll_votes"; __table_args__=(UniqueConstraint("message_id","user_id"),)
     id=Column(Integer,primary_key=True); message_id=Column(Integer,ForeignKey("messages.id"),index=True)
     user_id=Column(Integer,ForeignKey("users.id")); option_index=Column(Integer)
+class AppSetting(Base):
+    __tablename__="app_settings"; key=Column(String(64),primary_key=True); value=Column(Text)
+class StoredFile(Base):
+    __tablename__="files"
+    id=Column(Integer,primary_key=True); owner_id=Column(Integer,ForeignKey("users.id"),index=True)
+    chat_id=Column(Integer,nullable=True); name=Column(String(255)); size=Column(Integer)
+    content_type=Column(String(128),default=""); path=Column(String(512)); created_at=Column(DateTime,default=now)
 class Block(Base):
     __tablename__="blocks"; __table_args__=(UniqueConstraint("blocker_id","blocked_id"),)
     id=Column(Integer,primary_key=True); blocker_id=Column(Integer,ForeignKey("users.id"),index=True)
@@ -172,7 +181,7 @@ def startup():
     from sqlalchemy import inspect, text
     insp=inspect(engine)
     adds={"chat_members":[("muted","BOOLEAN DEFAULT 0"),("pinned","BOOLEAN DEFAULT 0"),("archived","BOOLEAN DEFAULT 0")],
-          "messages":[("pinned","BOOLEAN DEFAULT 0"),("forwarded_from","VARCHAR(120)"),("kind","VARCHAR(16) DEFAULT 'text'"),("poll_options","TEXT")]}
+          "users":[("is_premium","BOOLEAN DEFAULT 0")],"messages":[("pinned","BOOLEAN DEFAULT 0"),("forwarded_from","VARCHAR(120)"),("kind","VARCHAR(16) DEFAULT 'text'"),("poll_options","TEXT")]}
     with engine.begin() as c:
         for t,cols in adds.items():
             have={x["name"] for x in insp.get_columns(t)} if insp.has_table(t) else set()
@@ -212,7 +221,7 @@ def user_json(u): return {"id": u.id, "phone": u.phone, "name": u.name, "first_n
                           "username": u.username,
                           "bio": u.bio, "is_online": bool(u.is_online),
                           "last_seen": u.last_seen.isoformat() if u.last_seen else None,
-                          "public_key": u.public_key, "key_alg": u.key_alg}
+                          "public_key": u.public_key, "key_alg": u.key_alg, "is_premium": bool(getattr(u,"is_premium",False))}
 def msg_json(m, s):
     import json as _j
     sender = s.get(User, m.sender_id)
@@ -648,7 +657,7 @@ def search_msgs(chat_id:int,q:str,u:User=Depends(current_user),s=Depends(db)):
     return [msg_json(m,s) for m in rows]
 @app.post("/chats/{chat_id}/polls")
 async def poll(chat_id:int,data:PollIn,u:User=Depends(current_user),s=Depends(db)):
-    import json as _j; require_member(s,chat_id,u.id)
+    import json as _j; require_member(s,chat_id,u.id); require_feature(s,u,"polls")
     opts=[o.strip()[:100] for o in data.options if o.strip()][:10]
     if len(opts)<2: raise HTTPException(422,"poll_needs_2_options")
     m=Message(chat_id=chat_id,sender_id=u.id,body=data.question.strip()[:500],kind="poll",poll_options=_j.dumps(opts))
@@ -686,6 +695,75 @@ def saved(u:User=Depends(current_user),s=Depends(db)):
         if c and c.kind=="saved": return chat_json(s,c,u.id)
     c=Chat(kind="saved",title="Saved Messages",created_by=u.id); s.add(c); s.flush()
     s.add(Member(chat_id=c.id,user_id=u.id,role="admin")); s.commit(); return chat_json(s,c,u.id)
+
+
+# ---------- Feature flags, premium, files (low-resource, few users) ----------
+import json as _json, uuid
+DEFAULT_FEATURES={"polls":"free","reactions":"free","forward":"free","large_upload":"premium","animated_avatar":"premium","premium_themes":"premium","voice_to_text":"premium","folders":"free","secret_chat":"free"}
+def get_setting(s,key,default):
+    r=s.get(AppSetting,key); return _json.loads(r.value) if r else default
+def set_setting(s,key,val):
+    r=s.get(AppSetting,key)
+    if r: r.value=_json.dumps(val)
+    else: s.add(AppSetting(key=key,value=_json.dumps(val)))
+    s.commit()
+def features(s): 
+    f=dict(DEFAULT_FEATURES); f.update(get_setting(s,"features",{})); return f
+def require_feature(s,u,name):
+    if features(s).get(name)=="premium" and not getattr(u,"is_premium",False):
+        raise HTTPException(402,"premium_required:"+name)
+def file_limit(s):
+    gb=float(get_setting(s,"file_limit_gb",2)); return int(max(0.01,min(gb,4))*1024**3)
+@app.get("/me/features")
+def my_features(u:User=Depends(current_user),s=Depends(db)):
+    return {"is_premium":bool(getattr(u,"is_premium",False)),"features":features(s),"file_limit_bytes":file_limit(s)}
+@app.post("/chats/{chat_id}/files")
+async def upload(chat_id:int,file:UploadFile=File(...),u:User=Depends(current_user),s=Depends(db)):
+    require_member(s,chat_id,u.id)
+    limit=file_limit(s)
+    # free users capped 100MB when large_upload is premium-gated
+    if features(s).get("large_upload")=="premium" and not getattr(u,"is_premium",False):
+        limit=min(limit,100*1024*1024)
+    root=Path(os.getenv("UPLOAD_DIR","/data/uploads")); root.mkdir(parents=True,exist_ok=True)
+    name=Path(file.filename or "file").name[:200]; dest=root/f"{uuid.uuid4().hex}_{name}"
+    size=0
+    with dest.open("wb") as out:
+        while chunk:=await file.read(1024*1024):  # 1MB chunks, low RAM
+            size+=len(chunk)
+            if size>limit:
+                out.close(); dest.unlink(missing_ok=True); raise HTTPException(413,"file_too_large")
+            out.write(chunk)
+    f=StoredFile(owner_id=u.id,chat_id=chat_id,name=name,size=size,content_type=file.content_type or "",path=str(dest))
+    s.add(f); s.commit()
+    m=Message(chat_id=chat_id,sender_id=u.id,body=f"📎 {name} ({size} bytes) file:{f.id}",kind="file")
+    s.add(m); s.commit()
+    await hub.send([x.user_id for x in s.scalars(select(Member).where(Member.chat_id==chat_id)).all()],{"type":"message","message":msg_json(m,s)})
+    return {"id":f.id,"name":name,"size":size,"message":msg_json(m,s)}
+@app.get("/files/{file_id}")
+def download(file_id:int,u:User=Depends(current_user),s=Depends(db)):
+    f=s.get(StoredFile,file_id)
+    if not f or not Path(f.path).exists(): raise HTTPException(404,"file_not_found")
+    if f.chat_id: require_member(s,f.chat_id,u.id)
+    return FileResponse(f.path,filename=f.name,media_type=f.content_type or "application/octet-stream")
+class AdminSettingsIn(BaseModel):
+    file_limit_gb: float|None=None; features: dict|None=None
+@app.get("/admin/api/settings")
+def admin_settings(_=Depends(require_admin),s=Depends(db)):
+    return {"file_limit_gb":float(get_setting(s,"file_limit_gb",2)),"features":features(s)}
+@app.put("/admin/api/settings")
+def admin_put_settings(data:AdminSettingsIn,_=Depends(require_admin),s=Depends(db)):
+    if data.file_limit_gb is not None:
+        if not (0 < data.file_limit_gb <= 4): raise HTTPException(422,"file_limit_max_4gb")
+        set_setting(s,"file_limit_gb",data.file_limit_gb)
+    if data.features is not None:
+        clean={k:("premium" if v=="premium" else "free") for k,v in data.features.items() if k in DEFAULT_FEATURES}
+        set_setting(s,"features",clean)
+    return admin_settings(_,s)
+@app.post("/admin/api/users/{user_id}/premium")
+def admin_premium(user_id:int,data:dict,_=Depends(require_admin),s=Depends(db)):
+    u=s.get(User,user_id)
+    if not u: raise HTTPException(404,"user_not_found")
+    u.is_premium=bool(data.get("is_premium")); s.commit(); return user_json(u)
 
 # ---------- Admin panel ----------
 @app.get("/admin", response_class=HTMLResponse)
