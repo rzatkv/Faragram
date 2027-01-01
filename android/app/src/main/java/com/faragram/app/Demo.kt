@@ -76,6 +76,24 @@ object Demo {
             }
             clean == "/chats/group" -> JSONObject().put("id", 3).put("kind", "group")
                 .put("title", body?.optString("title") ?: "Friends (Demo)").toString()
+            clean == "/chats/saved" -> chat(9,"saved","Saved Messages","",0,1,true).toString()
+            clean.matches(Regex("/chats/\\d+/polls")) -> {
+                val arr=seed(clean.split("/")[2].toInt())
+                arr.put(msg(nextId++,1,"Reza",body?.optString("question")?:"Poll","21:36")
+                    .put("kind","poll").put("poll_options",body?.optJSONArray("options")?:JSONArray().put("Yes").put("No"))
+                    .put("poll_votes",JSONObject())); "{}" }
+            clean.matches(Regex("/chats/\\d+/messages/\\d+(/.*)?")) -> {
+                val parts=clean.split("/"); val arr=seed(parts[2].toInt()); val mid=parts[4].toInt()
+                for(i in 0 until arr.length()){ val m=arr.getJSONObject(i); if(m.optInt("id")==mid){
+                    when{ clean.endsWith("/reactions")->{ val r=m.optJSONObject("reactions")?:JSONObject(); val e=body?.optString("emoji")?:"❤️"; r.put(e,r.optInt(e)+1); m.put("reactions",r)}
+                    clean.endsWith("/pin")->m.put("pinned",!m.optBoolean("pinned"))
+                    clean.endsWith("/vote")->{ val v=m.optJSONObject("poll_votes")?:JSONObject(); val k=(body?.optInt("option_index")?:0).toString(); v.put(k,v.optInt(k)+1); m.put("poll_votes",v)}
+                    clean.endsWith("/forward")->{ seed(9).put(msg(nextId++,1,"Reza",m.optString("body"),"21:37").put("forwarded_from",m.optString("sender_name"))) }
+                    method=="PATCH"->{ m.put("body",body?.optString("body")?:""); m.put("edited",true)}
+                    method=="DELETE"->m.put("body","").put("deleted",true) } } }
+                // drop deleted
+                val keep=JSONArray(); for(i in 0 until arr.length()) if(!arr.getJSONObject(i).optBoolean("deleted")) keep.put(arr.getJSONObject(i))
+                messages[parts[2].toInt()]=keep; "{}" }
             clean.matches(Regex("/chats/\\d+/messages")) && method == "GET" ->
                 seed(clean.split("/")[2].toInt()).toString()
             clean.matches(Regex("/chats/\\d+/messages")) -> {

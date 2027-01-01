@@ -1,0 +1,6 @@
+[
+  "tests/test_api.py::test_e2ee_ciphertext_only_and_security_headers",
+  "tests/test_api.py::test_invite_required_and_admin",
+  "tests/test_api.py::test_profile_and_settings",
+  "tests/test_api.py::test_secret_self_destruct_scheduled"
+]

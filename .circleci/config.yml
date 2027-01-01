@@ -1,0 +1,38 @@
+version: 2.1
+jobs:
+  build-apk:
+    docker:
+      - image: cimg/android:2024.11.1
+    resource_class: medium
+    steps:
+      - checkout
+      - run:
+          name: Install SDK packages
+          command: |
+            yes | sdkmanager --licenses >/dev/null 2>&1 || true
+            sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - run:
+          name: Ensure Gradle 8.9
+          command: |
+            if ! gradle --version 2>/dev/null | grep -q "Gradle 8.9"; then
+              curl -sL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+              unzip -q /tmp/gradle.zip -d /tmp
+              echo 'export PATH=/tmp/gradle-8.9/bin:$PATH' >> "$BASH_ENV"
+              export PATH=/tmp/gradle-8.9/bin:$PATH
+            fi
+            gradle --version
+      - run:
+          name: Build debug APK
+          command: |
+            cd android
+            gradle assembleDebug --no-daemon -Dorg.gradle.jvmargs=-Xmx2g --stacktrace
+      - store_artifacts:
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          destination: faragram-debug.apk
+workflows:
+  faragram:
+    jobs:
+      - build-apk:
+          filters:
+            branches:
+              only: [main, development]
