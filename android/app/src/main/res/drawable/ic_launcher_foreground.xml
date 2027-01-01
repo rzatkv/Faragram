@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Original Faragram mark: paper plane whose wing forms an F -->
-    <path android:fillColor="#FFFFFF" android:pathData="M22,54 L88,24 L70,86 L54,66 L40,78 L44,60z"/>
-    <path android:fillColor="#C1165E" android:pathData="M54,66 L88,24 L44,60z"/>
-    <path android:fillColor="#FFFFFF" android:pathData="M34,34h24v7H41v8h13v7H41v14h-7z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M92,24 L70,90 L56,66 L36,80 L43,61 L20,54 L47,43 L34,34 Z"/>
+    <path android:fillColor="#C1165E" android:pathData="M56,66 L92,24 L43,61 Z"/>
+    <path android:fillColor="#E9E4FF" android:fillAlpha="0.55" android:pathData="M47,43 L92,24 L20,54 Z"/>
 </vector>

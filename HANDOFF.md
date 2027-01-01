@@ -155,3 +155,5 @@ polls, location, calls/video, bots, channels/stories (Reza excluded),
 multi-device sessions, passcode/biometric lock, proxy support, group E2EE
 sender keys, forward secrecy ratchet, push notifications FCM, SMS provider,
 Play integrity/app hash registration, iOS/web clients.
+
+Logo v2: paper-plane/rocket arrow, NO literal F; stepped left wing subtly echoes F. Light magenta-violet, dark navy (drawable-night + mipmap-night-anydpi-v26), Android 13+ monochrome themed icon (mipmap-anydpi-v33). Assets faragram-logo-light.svg / faragram-logo-dark.svg; admin favicon switches via prefers-color-scheme.
