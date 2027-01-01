@@ -307,7 +307,7 @@ fun LoginScreen(prefs: android.content.SharedPreferences, onError: (String) -> U
     LaunchedEffect(code) { if (step == 1 && code.length == 5 && !busy) submit() }
     Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center) {
-        Box(Modifier.size(96.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFC1165E), Color(0xFF6D5DF6), Color(0xFF7B6CFF)))), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(96.dp).clip(CircleShape).background(Brush.linearGradient(if (isSystemInDarkTheme()) listOf(Color(0xFF0E1621), Color(0xFF1D2733), Color(0xFF6D5DF6)) else listOf(Color(0xFFC1165E), Color(0xFF6D5DF6), Color(0xFF7B6CFF)))), contentAlignment = Alignment.Center) {
             Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_foreground), "Faragram logo", tint = Color.Unspecified, modifier = Modifier.size(96.dp))
         }
         Spacer(Modifier.height(16.dp))
