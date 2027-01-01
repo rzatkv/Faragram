@@ -112,7 +112,9 @@ object Api {
     private val client = OkHttpClient()
     var base = BuildConfig.SERVER_URL // own VPS, set at build time, not user-facing
     var token = ""
-    suspend fun call(method: String, path: String, body: JSONObject? = null): String = withContext(Dispatchers.IO) {
+    suspend fun call(method: String, path: String, body: JSONObject? = null): String {
+        if (Demo.enabled) return Demo.call(method, path, body)
+        return withContext(Dispatchers.IO) {
         val b = Request.Builder().url(base.trimEnd('/') + path)
         if (token.isNotEmpty()) b.header("Authorization", "Bearer $token")
         when (method) {
@@ -126,6 +128,7 @@ object Api {
             val text = r.body?.string() ?: ""
             if (!r.isSuccessful) throw Exception(try { JSONObject(text).optString("detail", text) } catch (e: Exception) { text })
             text
+        }
         }
     }
     fun ws(onMessage: (JSONObject) -> Unit): WebSocket {
@@ -192,20 +195,28 @@ fun App() {
                 JSONObject().put("public_key", E2ee.publicKey(ctx)).put("key_alg", E2ee.ALG))
         } catch (_: Exception) { }
     }
+    fun enterDemo() {
+        Demo.enabled = true
+        Prefs.setStr(ctx, "snow_mode", "on")
+        me = User(1, "Demo mode - offline", "Reza (Demo)", "reza_demo")
+    }
     if (me == null) {
-        LoginScreen(prefs, onError = { error = it }) { user -> me = user }
+        LoginScreen(prefs, onError = { error = it }, onDemo = { enterDemo() }) { user -> me = user }
     } else {
         HomeScreen(me!!, onLogout = {
+            Demo.enabled = false
             Api.token = ""; prefs.edit().remove("token").apply(); me = null
         })
     }
     if (error.isNotEmpty()) AlertDialog(onDismissRequest = { error = "" },
-        confirmButton = { TextButton(onClick = { error = "" }) { Text("OK") } },
-        title = { Text("Error") }, text = { Text(error) })
+        confirmButton = { TextButton(onClick = { error = ""; enterDemo() }) { Text("Try Demo") } },
+        dismissButton = { TextButton(onClick = { error = "" }) { Text("OK") } },
+        title = { Text("Server unreachable") },
+        text = { Text("The Faragram server is not reachable yet. You can explore the full app in offline Demo mode.") })
 }
 
 @Composable
-fun LoginScreen(prefs: android.content.SharedPreferences, onError: (String) -> Unit, onDone: (User) -> Unit) {
+fun LoginScreen(prefs: android.content.SharedPreferences, onError: (String) -> Unit, onDemo: () -> Unit, onDone: (User) -> Unit) {
     // Telegram-style: phone -> code (SMS auto-read + manual) -> invite (new only) -> profile.
     // No server URL anywhere: own VPS address is baked in at build time.
     val ctx = LocalContext.current
@@ -343,6 +354,10 @@ fun LoginScreen(prefs: android.content.SharedPreferences, onError: (String) -> U
                 fontSize = 17.sp)
         }
         if (step > 0) TextButton(onClick = { step-- }) { Text("Back") }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = onDemo, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Text("Try Demo (offline, no server)", fontSize = 16.sp)
+        }
     }
 }
 
@@ -388,7 +403,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
     }
     LaunchedEffect(Unit) {
         try { loadChats(); loadContacts() } catch (e: Exception) { error = e.message ?: "" }
-        Api.ws { scope.launch { try { loadChats() } catch (_: Exception) {} } }
+        if (!Demo.enabled) Api.ws { scope.launch { try { loadChats() } catch (_: Exception) {} } }
     }
     if (openChat != null) {
         ChatScreen(me, openChat!!) { openChat = null; scope.launch { try { loadChats() } catch (_: Exception) {} } }
@@ -396,7 +411,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
     }
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("Faragram", fontWeight = FontWeight.Bold, color = AccentText, fontSize = 20.sp) },
+            TopAppBar(title = { Text(if (Demo.enabled) "Faragram Demo" else "Faragram", fontWeight = FontWeight.Bold, color = AccentText, fontSize = 20.sp) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 actions = {
                     IconButton(onClick = { showGroup = true }) { Icon(Icons.Default.GroupAdd, null, tint = AccentText) }
@@ -752,7 +767,7 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
             Prefs.setStr(ctx, "outbox", keep.toString())
         } catch (_: Exception) {}
         try { load() } catch (_: Exception) {}
-        Api.ws { ev ->
+        if (!Demo.enabled) Api.ws { ev ->
             if (ev.optString("type") == "message" &&
                 ev.optJSONObject("message")?.optInt("chat_id") == chat.id)
                 scope.launch { try { load() } catch (_: Exception) {} }
