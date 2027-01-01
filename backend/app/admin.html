@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Faragram Admin</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Vazirmatn,Tahoma,sans-serif;background:#f4f6fb;color:#17212b}
+header{background:linear-gradient(135deg,#229ed9,#6d5df6);color:#fff;padding:18px 22px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header h1{margin:0;font-size:24px}button{font-family:inherit;cursor:pointer;border:0;border-radius:12px;padding:10px 16px;background:#229ed9;color:#fff;font-weight:700}
+button.ghost{background:rgba(255,255,255,.2);color:#fff}button.danger{background:#e5484d}button.small{padding:6px 10px}
+main{max-width:1200px;margin:auto;padding:20px;display:grid;gap:18px}
+.card{background:#fff;border-radius:18px;padding:18px;box-shadow:0 8px 28px rgba(23,33,43,.08)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px}
+.stat b{font-size:30px;display:block;color:#229ed9}
+form.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end}
+label{font-size:13px;color:#5b6b7a;display:grid;gap:6px}
+input{font-family:inherit;padding:11px;border:1px solid #d7e0ea;border-radius:12px;width:100%}
+table{width:100%;border-collapse:collapse}th,td{padding:10px;border-bottom:1px solid #edf1f6;text-align:start;word-break:break-word}
+.badge{padding:3px 9px;border-radius:99px;background:#e6f6ec;color:#137333;font-size:12px}.badge.off{background:#fdecec;color:#b3261e}
+#login{max-width:420px;margin:8vh auto}.hidden{display:none!important}.msg{color:#b3261e;min-height:20px}
+@media(max-width:700px){main{padding:12px}table,thead,tbody,tr,th,td{display:block}thead{display:none}
+tr{border:1px solid #edf1f6;border-radius:14px;margin-bottom:10px;padding:8px}td{border:0;padding:6px}}
+</style></head><body>
+<header><h1 data-i="title">پنل مدیریت فراگرام</h1>
+<div><button class="ghost" id="langBtn">English</button>
+<button class="ghost hidden" id="logout" data-i="logout">خروج</button></div></header>
+
+<section id="login" class="card"><h2 data-i="login">ورود مدیر</h2>
+<form id="loginForm"><label><span data-i="password">رمز مدیر</span>
+<input type="password" id="password" required autocomplete="current-password"></label>
+<p class="msg" id="loginMsg"></p><button style="width:100%" data-i="enter">ورود</button></form></section>
+
+<main id="panel" class="hidden">
+<section class="grid" id="stats"></section>
+<section class="card"><h2 data-i="createInvite">ساخت کد دعوت</h2>
+<form class="row" id="inviteForm">
+<label><span data-i="codeOpt">کد دلخواه (اختیاری)</span><input id="invCode" dir="ltr"></label>
+<label><span data-i="note">یادداشت</span><input id="invNote"></label>
+<label><span data-i="maxUses">حداکثر استفاده</span><input id="invMax" type="number" value="1" min="1"></label>
+<label><span data-i="expDays">انقضا (روز، خالی = بدون انقضا)</span><input id="invDays" type="number" min="1"></label>
+<button data-i="create">ساخت</button></form><p class="msg" id="invMsg"></p></section>
+
+<section class="card"><h2 data-i="invites">کدهای دعوت</h2><div id="inviteList"></div></section>
+<section class="card"><h2 data-i="users">کاربران</h2>
+<form class="row" id="searchForm"><label><span data-i="search">جستجو</span><input id="q"></label>
+<button data-i="searchBtn">جستجو</button></form><div id="userList" style="margin-top:12px"></div></section>
+</main>
+<script>
+const I={fa:{title:"پنل مدیریت فراگرام",logout:"خروج",login:"ورود مدیر",password:"رمز مدیر",enter:"ورود",
+createInvite:"ساخت کد دعوت",codeOpt:"کد دلخواه (اختیاری)",note:"یادداشت",maxUses:"حداکثر استفاده",
+expDays:"انقضا (روز، خالی = بدون انقضا)",create:"ساخت",invites:"کدهای دعوت",users:"کاربران",
+search:"جستجو",searchBtn:"جستجو",usersN:"کاربر",chats:"گفتگو",groups:"گروه",messages:"پیام",
+invitesN:"دعوت",activeInvites:"دعوت فعال",online:"آنلاین",code:"کد",uses:"استفاده",expires:"انقضا",
+status:"وضعیت",active:"فعال",revoked:"لغوشده",revoke:"لغو",copy:"کپی",name:"نام",phone:"موبایل",
+username:"نام کاربری",joined:"عضویت",never:"بدون انقضا",badPass:"رمز اشتباه است"},
+en:{title:"Faragram Admin Panel",logout:"Log out",login:"Admin login",password:"Admin password",enter:"Log in",
+createInvite:"Create invite code",codeOpt:"Custom code (optional)",note:"Note",maxUses:"Max uses",
+expDays:"Expiry days (empty = never)",create:"Create",invites:"Invite codes",users:"Users",
+search:"Search",searchBtn:"Search",usersN:"Users",chats:"Chats",groups:"Groups",messages:"Messages",
+invitesN:"Invites",activeInvites:"Active invites",online:"Online",code:"Code",uses:"Uses",expires:"Expires",
+status:"Status",active:"Active",revoked:"Revoked",revoke:"Revoke",copy:"Copy",name:"Name",phone:"Phone",
+username:"Username",joined:"Joined",never:"Never",badPass:"Invalid password"}};
+let lang=localStorage.getItem("faragram-admin-lang")||"fa";
+let token=localStorage.getItem("faragram-admin-token")||"";
+const $=id=>document.getElementById(id), t=k=>I[lang][k]||k;
+function applyLang(){document.documentElement.lang=lang;
+document.documentElement.dir=lang==="fa"?"rtl":"ltr";
+document.querySelectorAll("[data-i]").forEach(e=>e.textContent=t(e.dataset.i));
+$("langBtn").textContent=lang==="fa"?"English":"فارسی";
+localStorage.setItem("faragram-admin-lang",lang); if(token)load();}
+$("langBtn").onclick=()=>{lang=lang==="fa"?"en":"fa";applyLang();};
+async function api(path,opt={}){const r=await fetch(path,{...opt,headers:{"Content-Type":"application/json",
+"X-Admin-Token":token,...(opt.headers||{})}});const d=await r.json().catch(()=>({}));
+if(!r.ok)throw new Error(d.detail||r.status);return d;}
+function show(){const on=!!token;$("login").classList.toggle("hidden",on);
+$("panel").classList.toggle("hidden",!on);$("logout").classList.toggle("hidden",!on);if(on)load();}
+$("logout").onclick=()=>{token="";localStorage.removeItem("faragram-admin-token");show();};
+$("loginForm").onsubmit=async e=>{e.preventDefault();try{
+const d=await fetch("/admin/api/login",{method:"POST",headers:{"Content-Type":"application/json"},
+body:JSON.stringify({password:$("password").value})}).then(async r=>{const j=await r.json();
+if(!r.ok)throw new Error(t("badPass"));return j;});
+token=d.token;localStorage.setItem("faragram-admin-token",token);show();}
+catch(err){$("loginMsg").textContent=err.message;}};
+$("inviteForm").onsubmit=async e=>{e.preventDefault();try{
+await api("/admin/api/invites",{method:"POST",body:JSON.stringify({code:$("invCode").value,
+note:$("invNote").value,max_uses:+$("invMax").value||1,
+expires_days:$("invDays").value?+$("invDays").value:null})});
+e.target.reset();$("invMax").value=1;$("invMsg").textContent="";load();}
+catch(err){$("invMsg").textContent=err.message;}};
+$("searchForm").onsubmit=e=>{e.preventDefault();loadUsers();};
+async function revoke(id){await api(`/admin/api/invites/${id}/revoke`,{method:"POST"});load();}
+async function loadUsers(){const users=await api("/admin/api/users?q="+encodeURIComponent($("q").value));
+$("userList").innerHTML=`<table><thead><tr><th>${t("name")}</th><th>${t("phone")}</th>
+<th>${t("username")}</th><th>${t("joined")}</th></tr></thead><tbody>`+
+users.map(u=>`<tr><td>${u.name||"-"}</td><td dir="ltr">${u.phone}</td>
+<td dir="ltr">${u.username?"@"+u.username:"-"}</td><td>${(u.created_at||"").slice(0,10)}</td></tr>`).join("")+"</tbody></table>";}
+async function load(){try{const s=await api("/admin/api/stats");
+const cards=[["usersN",s.users],["chats",s.chats],["groups",s.groups],["messages",s.messages],
+["invitesN",s.invites],["activeInvites",s.invites_active],["online",s.online]];
+$("stats").innerHTML=cards.map(([k,v])=>`<div class="card stat"><b>${v}</b>${t(k)}</div>`).join("");
+const inv=await api("/admin/api/invites");
+$("inviteList").innerHTML=`<table><thead><tr><th>${t("code")}</th><th>${t("note")}</th>
+<th>${t("uses")}</th><th>${t("expires")}</th><th>${t("status")}</th><th></th></tr></thead><tbody>`+
+inv.map(i=>`<tr><td dir="ltr"><b>${i.code}</b></td><td>${i.note||"-"}</td>
+<td>${i.used_count}/${i.max_uses}</td><td>${i.expires_at?i.expires_at.slice(0,10):t("never")}</td>
+<td><span class="badge ${i.active?"":"off"}">${i.active?t("active"):t("revoked")}</span></td>
+<td><button class="small" onclick="navigator.clipboard.writeText('${i.code}')">${t("copy")}</button>
+${i.active?`<button class="small danger" onclick="revoke(${i.id})">${t("revoke")}</button>`:""}</td></tr>`).join("")
++"</tbody></table>";await loadUsers();}catch(e){if(String(e.message).includes("401")){$("logout").click();}}}
+applyLang();show();
+</script></body></html>

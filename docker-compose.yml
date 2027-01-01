@@ -1,0 +1,43 @@
+services:
+  db:
+    image: mysql:9.0
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-faragram}
+      MYSQL_USER: ${MYSQL_USER:-faragram}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-faragram}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --innodb-buffer-pool-size=128M --max-connections=50 --performance-schema=OFF
+    deploy:
+      resources:
+        limits: {cpus: '1.0', memory: 512M}
+    volumes:
+      - faragram_db:/var/lib/mysql
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD","mysqladmin","ping","-h","localhost","-uroot","-p${MYSQL_ROOT_PASSWORD:-rootpassword}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  api:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-faragram}:${MYSQL_PASSWORD:-faragram}@db:3306/${MYSQL_DATABASE:-faragram}?charset=utf8mb4
+      JWT_SECRET: ${JWT_SECRET:-change-this-secret}
+      DEV_MODE: ${DEV_MODE:-true}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
+    deploy:
+      resources:
+        limits: {cpus: '0.5', memory: 256M}
+    ports:
+      - "${API_PORT:-8000}:8000"
+volumes:
+  faragram_db:

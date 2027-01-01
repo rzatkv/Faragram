@@ -1,0 +1,457 @@
+import hashlib, hmac, os, re, secrets
+from datetime import datetime, timedelta, timezone
+import jwt
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from pathlib import Path
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Integer, String, Text,
+                        Index, UniqueConstraint, create_engine, func, select)
+from sqlalchemy.orm import declarative_base, sessionmaker
+
+DATABASE_URL = os.getenv("DATABASE_URL", "mysql+pymysql://faragram:faragram@db:3306/faragram?charset=utf8mb4")
+SECRET = os.getenv("JWT_SECRET", "dev-change-me")
+DEV_MODE = os.getenv("DEV_MODE", "true").lower() == "true"
+OTP_TTL = int(os.getenv("OTP_TTL_SECONDS", "300"))
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin-token" if DEV_MODE else "")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin" if DEV_MODE else "")
+_pool = {} if DATABASE_URL.startswith("sqlite") else {
+    "pool_size": int(os.getenv("DB_POOL_SIZE", "5")),
+    "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "5")),
+    "pool_recycle": int(os.getenv("DB_POOL_RECYCLE", "1800")),
+    "pool_timeout": int(os.getenv("DB_POOL_TIMEOUT", "10"))}
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, future=True, **_pool)
+Session = sessionmaker(bind=engine, expire_on_commit=False, future=True)
+Base = declarative_base()
+now = lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True)
+    phone = Column(String(20), unique=True, nullable=False, index=True)
+    name = Column(String(120), default="")
+    username = Column(String(64), unique=True, nullable=True)
+    bio = Column(String(255), default="")
+    is_online = Column(Boolean, default=False)
+    last_seen = Column(DateTime, default=now)
+    created_at = Column(DateTime, default=now)
+
+class Otp(Base):
+    __tablename__ = "otp_codes"
+    __table_args__ = (Index("ix_otp_phone_used", "phone", "used"),)
+    id = Column(Integer, primary_key=True)
+    phone = Column(String(20), index=True, nullable=False)
+    code_hash = Column(String(64), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    attempts = Column(Integer, default=0)
+    used = Column(Boolean, default=False)
+    invite_code = Column(String(64), nullable=True)
+    created_at = Column(DateTime, default=now)
+
+class Invite(Base):
+    __tablename__ = "invite_codes"
+    id = Column(Integer, primary_key=True)
+    code = Column(String(64), unique=True, nullable=False, index=True)
+    note = Column(String(255), default="")
+    max_uses = Column(Integer, default=1)
+    used_count = Column(Integer, default=0)
+    expires_at = Column(DateTime, nullable=True)
+    revoked = Column(Boolean, default=False, index=True)
+    created_at = Column(DateTime, default=now)
+
+class InviteUse(Base):
+    __tablename__ = "invite_uses"
+    __table_args__ = (Index("ix_invite_use_invite", "invite_id"),)
+    id = Column(Integer, primary_key=True)
+    invite_id = Column(Integer, ForeignKey("invite_codes.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    phone = Column(String(20), nullable=False)
+    used_at = Column(DateTime, default=now)
+
+class Contact(Base):
+    __tablename__ = "contacts"
+    __table_args__ = (UniqueConstraint("owner_id", "phone"),)
+    id = Column(Integer, primary_key=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), index=True)
+    phone = Column(String(20), nullable=False)
+    name = Column(String(120), default="")
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+class Chat(Base):
+    __tablename__ = "chats"
+    id = Column(Integer, primary_key=True)
+    kind = Column(String(16), default="direct")  # direct | group
+    title = Column(String(160), default="")
+    created_by = Column(Integer, ForeignKey("users.id"))
+    created_at = Column(DateTime, default=now)
+
+class Member(Base):
+    __tablename__ = "chat_members"
+    __table_args__ = (UniqueConstraint("chat_id", "user_id"),
+                      Index("ix_member_user_chat", "user_id", "chat_id"))
+    id = Column(Integer, primary_key=True)
+    chat_id = Column(Integer, ForeignKey("chats.id"), index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    role = Column(String(16), default="member")
+    last_read_message_id = Column(Integer, default=0)
+    joined_at = Column(DateTime, default=now)
+
+class Message(Base):
+    __tablename__ = "messages"
+    __table_args__ = (Index("ix_msg_chat_id", "chat_id", "id"),)
+    id = Column(Integer, primary_key=True)
+    chat_id = Column(Integer, ForeignKey("chats.id"), index=True)
+    sender_id = Column(Integer, ForeignKey("users.id"), index=True)
+    body = Column(Text, nullable=False)
+    reply_to_id = Column(Integer, ForeignKey("messages.id"), nullable=True)
+    edited_at = Column(DateTime, nullable=True)
+    deleted = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=now, index=True)
+
+app = FastAPI(title="Faragram API", version="0.1.0")
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+@app.on_event("startup")
+def startup(): Base.metadata.create_all(engine)
+
+def db():
+    s = Session()
+    try: yield s
+    finally: s.close()
+
+def norm_phone(p: str) -> str:
+    p = re.sub(r"[\s\-()]", "", p.strip())
+    if p.startswith("00"): p = "+" + p[2:]
+    if p.startswith("0"): p = "+98" + p[1:]
+    if not re.fullmatch(r"\+\d{8,15}", p): raise HTTPException(422, "شماره موبایل معتبر نیست")
+    return p
+
+def make_token(u: User) -> str:
+    return jwt.encode({"sub": str(u.id), "phone": u.phone,
+                       "exp": datetime.now(timezone.utc) + timedelta(days=30)}, SECRET, algorithm="HS256")
+
+def current_user(authorization: str = Header(default=""), s=Depends(db)) -> User:
+    if not authorization.startswith("Bearer "): raise HTTPException(401, "توکن لازم است")
+    try: payload = jwt.decode(authorization[7:], SECRET, algorithms=["HS256"])
+    except Exception: raise HTTPException(401, "توکن نامعتبر است")
+    u = s.get(User, int(payload["sub"]))
+    if not u: raise HTTPException(401, "کاربر پیدا نشد")
+    return u
+
+def user_json(u): return {"id": u.id, "phone": u.phone, "name": u.name, "username": u.username,
+                          "bio": u.bio, "is_online": bool(u.is_online),
+                          "last_seen": u.last_seen.isoformat() if u.last_seen else None}
+def msg_json(m, s):
+    sender = s.get(User, m.sender_id)
+    return {"id": m.id, "chat_id": m.chat_id, "sender_id": m.sender_id,
+            "sender_name": sender.name if sender else "", "body": "" if m.deleted else m.body,
+            "reply_to_id": m.reply_to_id, "deleted": bool(m.deleted),
+            "created_at": m.created_at.isoformat() if m.created_at else None}
+
+class PhoneIn(BaseModel): phone: str; invite_code: str = ""
+class VerifyIn(BaseModel): phone: str; code: str; name: str = ""
+class ProfileIn(BaseModel): name: str = ""; username: str | None = None; bio: str = ""
+class ContactIn(BaseModel): phone: str; name: str = ""
+class DirectIn(BaseModel): user_id: int | None = None; phone: str | None = None
+class GroupIn(BaseModel): title: str; member_ids: list[int] = Field(default_factory=list)
+class MessageIn(BaseModel): body: str; reply_to_id: int | None = None
+class InviteIn(BaseModel):
+    code: str = ""; note: str = ""; max_uses: int = 1; expires_days: int | None = None
+class AdminLoginIn(BaseModel): password: str
+
+def valid_invite(s, code: str):
+    code = (code or "").strip()
+    if not code: return None
+    inv = s.scalar(select(Invite).where(Invite.code == code))
+    if not inv or inv.revoked: return None
+    if inv.expires_at and inv.expires_at < now(): return None
+    if (inv.used_count or 0) >= (inv.max_uses or 1): return None
+    return inv
+
+def invite_json(inv):
+    return {"id": inv.id, "code": inv.code, "note": inv.note, "max_uses": inv.max_uses,
+            "used_count": inv.used_count, "revoked": bool(inv.revoked),
+            "expires_at": inv.expires_at.isoformat() if inv.expires_at else None,
+            "created_at": inv.created_at.isoformat() if inv.created_at else None,
+            "active": bool(valid_invite_cache(inv))}
+
+def valid_invite_cache(inv):
+    return (not inv.revoked and (not inv.expires_at or inv.expires_at >= now())
+            and (inv.used_count or 0) < (inv.max_uses or 1))
+
+def require_admin(x_admin_token: str = Header(default=""), authorization: str = Header(default="")):
+    token = x_admin_token or (authorization[7:] if authorization.startswith("Bearer ") else "")
+    if not ADMIN_TOKEN: raise HTTPException(503, "Admin panel disabled: set ADMIN_TOKEN")
+    if not hmac.compare_digest(token, ADMIN_TOKEN): raise HTTPException(401, "Admin token required")
+    return True
+
+@app.get("/health")
+def health(): return {"ok": True, "service": "faragram", "dev_mode": DEV_MODE}
+
+@app.post("/auth/request-otp")
+def request_otp(data: PhoneIn, s=Depends(db)):
+    phone = norm_phone(data.phone)
+    existing = s.scalar(select(User.id).where(User.phone == phone))
+    invite_code = (data.invite_code or "").strip()
+    if not existing and not valid_invite(s, invite_code):
+        raise HTTPException(403, "invite_required")
+    code = f"{secrets.randbelow(100000):05d}"
+    s.add(Otp(phone=phone, code_hash=hashlib.sha256((phone+code).encode()).hexdigest(),
+              expires_at=now()+timedelta(seconds=OTP_TTL),
+              invite_code=None if existing else invite_code))
+    s.commit()
+    # Production: send `code` via SMS provider here. Never log/return it outside dev.
+    out = {"ok": True, "expires_in": OTP_TTL}
+    if DEV_MODE: out["dev_code"] = code
+    return out
+
+@app.post("/auth/verify-otp")
+def verify_otp(data: VerifyIn, s=Depends(db)):
+    phone = norm_phone(data.phone)
+    otp = s.scalar(select(Otp).where(Otp.phone == phone, Otp.used == False).order_by(Otp.id.desc()))
+    if not otp or otp.expires_at < now(): raise HTTPException(400, "کد منقضی شده است")
+    if otp.attempts >= 5: raise HTTPException(429, "تلاش بیش از حد")
+    otp.attempts += 1
+    digest = hashlib.sha256((phone+data.code.strip()).encode()).hexdigest()
+    if not hmac.compare_digest(digest, otp.code_hash):
+        s.commit(); raise HTTPException(400, "کد اشتباه است")
+    otp.used = True
+    u = s.scalar(select(User).where(User.phone == phone))
+    if not u:
+        inv = valid_invite(s, otp.invite_code or "")
+        if not inv: s.commit(); raise HTTPException(403, "invite_required")
+        inv.used_count = (inv.used_count or 0) + 1
+        u = User(phone=phone, name=data.name.strip()); s.add(u); s.flush()
+        s.add(InviteUse(invite_id=inv.id, user_id=u.id, phone=phone))
+    elif data.name.strip() and not u.name: u.name = data.name.strip()
+    u.is_online = True; u.last_seen = now(); s.commit()
+    return {"token": make_token(u), "user": user_json(u)}
+
+@app.get("/me")
+def me(u: User = Depends(current_user)): return user_json(u)
+
+@app.patch("/me")
+def update_me(data: ProfileIn, u: User = Depends(current_user), s=Depends(db)):
+    u.name, u.bio = data.name.strip(), data.bio.strip()
+    if data.username:
+        un = data.username.strip().lstrip("@").lower()
+        if not re.fullmatch(r"[a-z0-9_]{3,32}", un): raise HTTPException(422, "نام کاربری نامعتبر")
+        other = s.scalar(select(User).where(User.username == un, User.id != u.id))
+        if other: raise HTTPException(409, "نام کاربری گرفته شده است")
+        u.username = un
+    s.commit(); return user_json(u)
+
+@app.get("/users/search")
+def search_users(q: str, limit: int = Query(30, ge=1, le=100), u: User = Depends(current_user), s=Depends(db)):
+    q = q.strip().lstrip("@")
+    rows = s.scalars(select(User).where(User.id != u.id,
+        (User.username.ilike(f"%{q}%")) | (User.name.ilike(f"%{q}%")) | (User.phone.contains(q))).limit(limit)).all()
+    return [user_json(x) for x in rows]
+
+@app.post("/contacts")
+def add_contact(data: ContactIn, u: User = Depends(current_user), s=Depends(db)):
+    phone = norm_phone(data.phone)
+    target = s.scalar(select(User).where(User.phone == phone))
+    c = s.scalar(select(Contact).where(Contact.owner_id == u.id, Contact.phone == phone))
+    if not c: c = Contact(owner_id=u.id, phone=phone); s.add(c)
+    c.name, c.user_id = data.name.strip(), target.id if target else None
+    s.commit()
+    return {"id": c.id, "phone": c.phone, "name": c.name, "user": user_json(target) if target else None}
+
+@app.get("/contacts")
+def list_contacts(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0), u: User = Depends(current_user), s=Depends(db)):
+    out = []
+    for c in s.scalars(select(Contact).where(Contact.owner_id == u.id).order_by(Contact.name).limit(limit).offset(offset)).all():
+        target = s.get(User, c.user_id) if c.user_id else s.scalar(select(User).where(User.phone == c.phone))
+        out.append({"id": c.id, "phone": c.phone, "name": c.name,
+                    "user": user_json(target) if target else None})
+    return out
+
+@app.delete("/contacts/{contact_id}")
+def delete_contact(contact_id: int, u: User = Depends(current_user), s=Depends(db)):
+    c = s.get(Contact, contact_id)
+    if not c or c.owner_id != u.id: raise HTTPException(404, "مخاطب پیدا نشد")
+    s.delete(c); s.commit(); return {"ok": True}
+
+def require_member(s, chat_id, user_id) -> Member:
+    m = s.scalar(select(Member).where(Member.chat_id == chat_id, Member.user_id == user_id))
+    if not m: raise HTTPException(403, "عضو این گفتگو نیستید")
+    return m
+
+def chat_json(s, chat, me_id):
+    members = s.scalars(select(Member).where(Member.chat_id == chat.id)).all()
+    others = [s.get(User, m.user_id) for m in members if m.user_id != me_id]
+    last = s.scalar(select(Message).where(Message.chat_id == chat.id).order_by(Message.id.desc()))
+    mine = next((m for m in members if m.user_id == me_id), None)
+    unread = 0
+    if mine:
+        unread = s.scalar(select(func.count(Message.id)).where(Message.chat_id == chat.id,
+                          Message.id > (mine.last_read_message_id or 0), Message.sender_id != me_id)) or 0
+    title = chat.title or (others[0].name or others[0].phone if others else "گفتگو")
+    return {"id": chat.id, "kind": chat.kind, "title": title,
+            "members": [user_json(x) for x in others if x],
+            "last_message": msg_json(last, s) if last else None, "unread": unread}
+
+@app.post("/chats/direct")
+def direct(data: DirectIn, u: User = Depends(current_user), s=Depends(db)):
+    target = s.get(User, data.user_id) if data.user_id else \
+        s.scalar(select(User).where(User.phone == norm_phone(data.phone or "")))
+    if not target: raise HTTPException(404, "کاربر در فراگرام نیست")
+    if target.id == u.id: raise HTTPException(422, "گفتگو با خودتان ممکن نیست")
+    my_ids = select(Member.chat_id).where(Member.user_id == u.id)
+    shared = s.scalars(select(Member.chat_id).where(Member.user_id == target.id,
+                       Member.chat_id.in_(my_ids))).all()
+    for cid in shared:
+        chat = s.get(Chat, cid)
+        if chat and chat.kind == "direct":
+            ids = {m.user_id for m in s.scalars(select(Member).where(Member.chat_id == cid)).all()}
+            if ids == {u.id, target.id}: return chat_json(s, chat, u.id)
+    chat = Chat(kind="direct", created_by=u.id); s.add(chat); s.flush()
+    s.add_all([Member(chat_id=chat.id, user_id=u.id), Member(chat_id=chat.id, user_id=target.id)])
+    s.commit(); return chat_json(s, chat, u.id)
+
+@app.post("/chats/group")
+def group(data: GroupIn, u: User = Depends(current_user), s=Depends(db)):
+    if not data.title.strip(): raise HTTPException(422, "نام گروه لازم است")
+    chat = Chat(kind="group", title=data.title.strip(), created_by=u.id); s.add(chat); s.flush()
+    s.add(Member(chat_id=chat.id, user_id=u.id, role="admin"))
+    for mid in set(data.member_ids) - {u.id}:
+        if s.get(User, mid): s.add(Member(chat_id=chat.id, user_id=mid))
+    s.commit(); return chat_json(s, chat, u.id)
+
+@app.get("/chats")
+def chats(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
+          u: User = Depends(current_user), s=Depends(db)):
+    ids = [m.chat_id for m in s.scalars(select(Member).where(Member.user_id == u.id)).all()]
+    out = [chat_json(s, s.get(Chat, cid), u.id) for cid in ids]
+    out.sort(key=lambda c: (c["last_message"] or {}).get("id", 0), reverse=True)
+    return out[offset:offset + limit]
+
+@app.get("/chats/{chat_id}/messages")
+def messages(chat_id: int, before_id: int | None = None, limit: int = 50,
+             u: User = Depends(current_user), s=Depends(db)):
+    require_member(s, chat_id, u.id)
+    q = select(Message).where(Message.chat_id == chat_id)
+    if before_id: q = q.where(Message.id < before_id)
+    rows = s.scalars(q.order_by(Message.id.desc()).limit(min(limit, 200))).all()
+    return [msg_json(m, s) for m in reversed(rows)]
+
+class Hub:
+    def __init__(self): self.conns: dict[int, set[WebSocket]] = {}
+    async def send(self, user_ids, payload):
+        for uid in user_ids:
+            for ws in list(self.conns.get(uid, [])):
+                try: await ws.send_json(payload)
+                except Exception: self.conns[uid].discard(ws)
+hub = Hub()
+
+@app.post("/chats/{chat_id}/messages")
+async def send_message(chat_id: int, data: MessageIn, u: User = Depends(current_user), s=Depends(db)):
+    require_member(s, chat_id, u.id)
+    if not data.body.strip(): raise HTTPException(422, "پیام خالی است")
+    m = Message(chat_id=chat_id, sender_id=u.id, body=data.body.strip(), reply_to_id=data.reply_to_id)
+    s.add(m); s.commit()
+    payload = {"type": "message", "message": msg_json(m, s)}
+    member_ids = [x.user_id for x in s.scalars(select(Member).where(Member.chat_id == chat_id)).all()]
+    await hub.send(member_ids, payload)
+    return payload["message"]
+
+@app.post("/chats/{chat_id}/read")
+def mark_read(chat_id: int, u: User = Depends(current_user), s=Depends(db)):
+    m = require_member(s, chat_id, u.id)
+    last = s.scalar(select(func.max(Message.id)).where(Message.chat_id == chat_id)) or 0
+    m.last_read_message_id = last; s.commit(); return {"ok": True, "last_read_message_id": last}
+
+@app.websocket("/ws")
+async def ws(websocket: WebSocket, token: str = ""):
+    try: uid = int(jwt.decode(token, SECRET, algorithms=["HS256"])["sub"])
+    except Exception: await websocket.close(code=4401); return
+    await websocket.accept()
+    hub.conns.setdefault(uid, set()).add(websocket)
+    s = Session(); u = s.get(User, uid)
+    if u: u.is_online = True; s.commit()
+    s.close()
+    try:
+        while True:
+            data = await websocket.receive_json()
+            if data.get("type") in ("typing", "ping"):
+                s = Session()
+                chat_id = data.get("chat_id")
+                ids = [x.user_id for x in s.scalars(select(Member).where(Member.chat_id == chat_id)).all()] if chat_id else [uid]
+                s.close()
+                await hub.send([i for i in ids if i != uid],
+                               {"type": data["type"], "chat_id": chat_id, "user_id": uid})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        hub.conns.get(uid, set()).discard(websocket)
+        s = Session(); u = s.get(User, uid)
+        if u: u.is_online = False; u.last_seen = now(); s.commit()
+        s.close()
+
+
+# ---------- Admin panel ----------
+@app.get("/admin", response_class=HTMLResponse)
+def admin_panel():
+    html = (Path(__file__).parent / "admin.html").read_text(encoding="utf-8")
+    return HTMLResponse(html, headers={"Cache-Control": "public, max-age=3600"})
+
+@app.post("/admin/api/login")
+def admin_login(data: AdminLoginIn):
+    if not ADMIN_TOKEN or not ADMIN_PASSWORD:
+        raise HTTPException(503, "Admin panel disabled: set ADMIN_TOKEN and ADMIN_PASSWORD")
+    if not hmac.compare_digest(data.password, ADMIN_PASSWORD):
+        raise HTTPException(401, "Invalid admin password")
+    return {"token": ADMIN_TOKEN}
+
+@app.get("/admin/api/stats")
+def admin_stats(_=Depends(require_admin), s=Depends(db)):
+    return {"users": s.scalar(select(func.count(User.id))) or 0,
+            "chats": s.scalar(select(func.count(Chat.id))) or 0,
+            "groups": s.scalar(select(func.count(Chat.id)).where(Chat.kind == "group")) or 0,
+            "messages": s.scalar(select(func.count(Message.id))) or 0,
+            "invites": s.scalar(select(func.count(Invite.id))) or 0,
+            "invites_active": sum(1 for i in s.scalars(select(Invite)).all() if valid_invite_cache(i)),
+            "online": s.scalar(select(func.count(User.id)).where(User.is_online == True)) or 0}
+
+@app.get("/admin/api/invites")
+def admin_invites(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
+                  _=Depends(require_admin), s=Depends(db)):
+    rows = s.scalars(select(Invite).order_by(Invite.id.desc()).limit(limit).offset(offset)).all()
+    return [invite_json(i) for i in rows]
+
+@app.post("/admin/api/invites")
+def admin_create_invite(data: InviteIn, _=Depends(require_admin), s=Depends(db)):
+    code = data.code.strip() or ("FRG-" + secrets.token_hex(4).upper())
+    if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", code): raise HTTPException(422, "Invalid invite code")
+    if s.scalar(select(Invite.id).where(Invite.code == code)): raise HTTPException(409, "Invite code exists")
+    inv = Invite(code=code, note=data.note.strip()[:255],
+                 max_uses=max(1, min(data.max_uses, 100000)),
+                 expires_at=now() + timedelta(days=data.expires_days) if data.expires_days else None)
+    s.add(inv); s.commit(); return invite_json(inv)
+
+@app.post("/admin/api/invites/{invite_id}/revoke")
+def admin_revoke_invite(invite_id: int, _=Depends(require_admin), s=Depends(db)):
+    inv = s.get(Invite, invite_id)
+    if not inv: raise HTTPException(404, "Invite not found")
+    inv.revoked = True; s.commit(); return invite_json(inv)
+
+@app.delete("/admin/api/invites/{invite_id}")
+def admin_delete_invite(invite_id: int, _=Depends(require_admin), s=Depends(db)):
+    inv = s.get(Invite, invite_id)
+    if not inv: raise HTTPException(404, "Invite not found")
+    inv.revoked = True; s.commit(); return {"ok": True}
+
+@app.get("/admin/api/users")
+def admin_users(q: str = "", limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                _=Depends(require_admin), s=Depends(db)):
+    query = select(User)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        query = query.where((User.name.ilike(like)) | (User.phone.contains(q.strip()))
+                            | (User.username.ilike(like)))
+    rows = s.scalars(query.order_by(User.id.desc()).limit(limit).offset(offset)).all()
+    return [dict(user_json(x), created_at=x.created_at.isoformat() if x.created_at else None) for x in rows]
