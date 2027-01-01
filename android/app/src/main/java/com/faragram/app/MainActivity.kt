@@ -74,39 +74,10 @@ val DarkRecessed = Color(0xFF151E27)
 val GlassLight = Color.White.copy(alpha = 0.86f)
 val GlassDark = Color(0xFF232E3B).copy(alpha = 0.88f)
 
-@Composable fun GlassSurface(modifier: Modifier = Modifier, shape: RoundedCornerShape = RoundedCornerShape(999.dp),
-    content: @Composable BoxScope.() -> Unit) {
-    val dark = isSystemInDarkTheme()
-    Box(modifier.shadow(10.dp, shape).clip(shape)
-        .background(if (dark) GlassDark else GlassLight)
-        .border(1.dp, Color.White.copy(alpha = if (dark) 0.14f else 0.65f), shape), content = content)
-}
-
-@Composable fun ChatWallpaper() {
-    val dark = isSystemInDarkTheme()
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-        if (dark) listOf(Color(0xFF0E1621), Color(0xFF17212B), Color(0xFF1D2733))
-        else listOf(Color(0xFFB7D8A8), Color(0xFF90BB8A), Color(0xFF7FB069))))) {
-        Canvas(Modifier.fillMaxSize()) {
-            val step = 72f
-            var y = 24f; var row = 0
-            while (y < size.height) {
-                var x = if (row % 2 == 0) 28f else 64f
-                while (x < size.width) {
-                    drawCircle(Color.White.copy(alpha = if (dark) 0.05f else 0.13f), 7f, androidx.compose.ui.geometry.Offset(x, y))
-                    drawCircle(Color.White.copy(alpha = if (dark) 0.04f else 0.10f), 3f, androidx.compose.ui.geometry.Offset(x + 18f, y + 14f))
-                    x += step
-                }
-                y += step; row++
-            }
-        }
-    }
-}
-
 data class User(val id: Int, val phone: String, val name: String, val username: String?)
 data class ChatItem(val id: Int, val kind: String, val title: String, val last: String, val unread: Int,
                     val lastTime: String = "", val peerId: Int = 0, val peerKey: String? = null,
-                    val peerOnline: Boolean = false)
+                    val peerOnline: Boolean = false, val muted: Boolean = false, val pinnedChat: Boolean = false)
 data class Msg(val id: Int, val senderId: Int, val senderName: String, val body: String, val time: String, val encrypted: Boolean = false,
     val reactions: String = "", val pinned: Boolean = false, val edited: Boolean = false,
     val forwardedFrom: String = "", val kind: String = "text", val pollOptions: List<String> = emptyList(),
@@ -153,8 +124,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme(primary = Blue, background = DarkPage, surface = DarkPage) else lightColorScheme(primary = Blue, background = Color.White, surface = Color.White)) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { App() } }
+            val prefs = getSharedPreferences("faragram", Context.MODE_PRIVATE)
+            UiState.version
+            val dark = when (prefs.getString("theme", "system")) {
+                "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
+            val haze = remember { dev.chrisbanes.haze.HazeState() }
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr,
+                LocalIsDark provides dark, LocalHaze provides haze) {
+                MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Blue, background = DarkPage, surface = DarkPage, onBackground = Color(0xFFE9EEF4), onSurface = Color(0xFFE9EEF4)) else lightColorScheme(primary = Blue, background = Color.White, surface = Color.White)) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { App() } }
             }
         }
     }
@@ -311,7 +288,7 @@ fun LoginScreen(prefs: android.content.SharedPreferences, onError: (String) -> U
     LaunchedEffect(code) { if (step == 1 && code.length == 5 && !busy) submit() }
     Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center) {
-        Box(Modifier.size(96.dp).clip(CircleShape).background(Brush.linearGradient(if (isSystemInDarkTheme()) listOf(Color(0xFF0E1621), Color(0xFF1D2733), Color(0xFF6D5DF6)) else listOf(Color(0xFFC1165E), Color(0xFF6D5DF6), Color(0xFF7B6CFF)))), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(96.dp).clip(CircleShape).background(Brush.linearGradient(if (isDark()) listOf(Color(0xFF0E1621), Color(0xFF1D2733), Color(0xFF6D5DF6)) else listOf(Color(0xFFC1165E), Color(0xFF6D5DF6), Color(0xFF7B6CFF)))), contentAlignment = Alignment.Center) {
             Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_foreground), "Faragram logo", tint = Color.Unspecified, modifier = Modifier.size(96.dp))
         }
         Spacer(Modifier.height(16.dp))
@@ -394,7 +371,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                 lastMsg?.optString("created_at")?.substringAfter("T")?.take(5) ?: "",
                 peer?.optInt("id") ?: 0,
                 if (peer == null || peer.isNull("public_key")) null else peer.optString("public_key"),
-                peer?.optBoolean("is_online") ?: false)
+                peer?.optBoolean("is_online") ?: false, o.optBoolean("muted"), o.optBoolean("pinned"))
         }
     }
     suspend fun loadContacts() {
@@ -432,42 +409,9 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
         }
         return
     }
-    Scaffold(
-        topBar = {
-            TopAppBar(title = { Text(if (Demo.enabled) "Faragram Demo" else "Faragram", fontWeight = FontWeight.Bold, color = AccentText, fontSize = 20.sp) },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                actions = {
-                    IconButton(onClick = { showGroup = true }) { Icon(Icons.Default.GroupAdd, null, tint = AccentText) }
-                    IconButton(onClick = { showAdd = true }) { Icon(Icons.Default.PersonAdd, null, tint = AccentText) }
-                })
-        },
-        floatingActionButton = {
-            FabEnter(tab == 0) {
-                FloatingActionButton(onClick = { tab = 1 }, containerColor = Blue, modifier = Modifier.size(56.dp).padding(bottom = 64.dp),
-                    shape = CircleShape) { Icon(Icons.Default.Edit, "New message", tint = Color.White) }
-            }
-        },
-        bottomBar = {
-            GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp).height(55.dp)) {
-                Row(Modifier.fillMaxSize().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    listOf(Triple(0, Icons.Default.Chat, "Chats"), Triple(1, Icons.Default.Contacts, "Contacts"),
-                        Triple(2, Icons.Default.Settings, "Settings")).forEach { (i, icon, label) ->
-                        val sel = tab == i
-                        val pill by androidx.compose.animation.animateColorAsState(
-                            if (sel) SelectedPill else Color.Transparent, label = "tabPill")
-                        Row(Modifier.weight(1f).height(43.dp).clip(RoundedCornerShape(999.dp))
-                            .background(pill)
-                            .pressScale { tab = i }, horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Icon(icon, label, tint = if (sel) AccentText else SecondaryText, modifier = Modifier.size(21.dp))
-                            if (sel) { Spacer(Modifier.width(5.dp)); Text(label, color = AccentText, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
-                        }
-                    }
-                }
-            }
-        }
-    ) { pad ->
-        AnimatedScreen(tab, Modifier.padding(pad)) { tab ->
+    Box(Modifier.fillMaxSize()) {
+        AnimatedScreen(tab, Modifier.fillMaxSize().glassSource()
+            .padding(top = 72.dp)) { tab ->
             when (tab) {
                 0 -> Column {
                         var folder by remember { mutableStateOf("All") }
@@ -475,8 +419,8 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                             placeholder = { Text("Search", color = SecondaryText) },
                             leadingIcon = { Icon(Icons.Default.Search, null, tint = SecondaryText) },
                             singleLine = true, shape = RoundedCornerShape(999.dp),
-                            colors = TextFieldDefaults.colors(focusedContainerColor = SearchFill,
-                                unfocusedContainerColor = SearchFill, focusedIndicatorColor = Color.Transparent,
+                            colors = TextFieldDefaults.colors(focusedContainerColor = if (isDark()) Color(0xFF232E3B) else SearchFill,
+                                unfocusedContainerColor = if (isDark()) Color(0xFF232E3B) else SearchFill, focusedIndicatorColor = Color.Transparent,
                                 unfocusedIndicatorColor = Color.Transparent),
                             modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp, vertical = 4.dp))
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -484,7 +428,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                             .padding(3.dp)) {
                             listOf("All", "Personal", "Groups").forEach { f ->
                                 Box(Modifier.height(28.dp).clip(RoundedCornerShape(999.dp))
-                                    .background(if (folder == f) FolderPill else Color.Transparent)
+                                    .background(if (folder == f) (if (isDark()) Color(0xFF2B5278) else FolderPill) else Color.Transparent)
                                     .pressScale { folder = f }.padding(horizontal = 14.dp),
                                     contentAlignment = Alignment.Center) {
                                     Text(f, fontSize = 13.sp, fontWeight = FontWeight.Medium,
@@ -507,6 +451,10 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(c.title, fontWeight = FontWeight.Bold, fontSize = 17.sp,
                                             modifier = Modifier.weight(1f, fill = false), maxLines = 1)
+                                        if (c.pinnedChat) { Spacer(Modifier.width(4.dp))
+                                            Icon(Icons.Default.PushPin, "Pinned", tint = SecondaryText, modifier = Modifier.size(14.dp)) }
+                                        if (c.muted) { Spacer(Modifier.width(4.dp))
+                                            Icon(Icons.Default.NotificationsOff, "Muted", tint = SecondaryText, modifier = Modifier.size(14.dp)) }
                                         if (c.peerKey != null) {
                                             Spacer(Modifier.width(4.dp))
                                             Icon(Icons.Default.Lock, "End-to-end encrypted",
@@ -518,7 +466,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                                 Column(horizontalAlignment = Alignment.End) {
                                     if (c.lastTime.isNotEmpty()) Text(c.lastTime,
                                         color = if (c.unread > 0) UnreadGreen else Color.Gray, fontSize = 12.sp)
-                                    if (c.unread > 0) Badge(containerColor = UnreadGreen) {
+                                    if (c.unread > 0) Badge(containerColor = if (c.muted) Color(0xFFB9C0C7) else UnreadGreen) {
                                         Text(c.unread.toString(), color = Color.White) }
                                 }
                             }
@@ -567,6 +515,38 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                 else -> SettingsScreen(me, onLogout)
             }
         }
+        // floating glass header
+        GlassSurface(Modifier.align(Alignment.TopCenter).fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp).height(56.dp),
+            RoundedCornerShape(999.dp), tintAlpha = 0.55f) {
+            Row(Modifier.fillMaxSize().padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(if (Demo.enabled) "Faragram Demo" else "Faragram",
+                    fontWeight = FontWeight.Bold, color = AccentText, fontSize = 20.sp,
+                    modifier = Modifier.weight(1f))
+                IconButton(onClick = { showGroup = true }) {
+                    Icon(Icons.Default.GroupAdd, "New group", tint = AccentText) }
+                IconButton(onClick = { showAdd = true }) {
+                    Icon(Icons.Default.PersonAdd, "Add contact", tint = AccentText) }
+            }
+        }
+        // FAB above the glass bar
+        Box(Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 96.dp)) {
+            FabEnter(tab == 0) {
+                FloatingActionButton(onClick = { tab = 1 }, containerColor = Blue,
+                    modifier = Modifier.size(56.dp), shape = CircleShape) {
+                    Icon(Icons.Default.Edit, "New message", tint = Color.White) }
+            }
+        }
+        // liquid glass bottom navigation with spring indicator
+        GlassBottomNav(
+            items = listOf(
+                NavItem(Icons.Default.Chat, "Chats", chats.sumOf { it.unread }),
+                NavItem(Icons.Default.Contacts, "Contacts"),
+                NavItem(Icons.Default.Settings, "Settings")),
+            selected = tab, onSelect = { tab = it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 12.dp))
     }
     if (showAdd) {
         var phone by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }
@@ -626,97 +606,6 @@ fun Empty(text: String) {
     }
 }
 
-
-@Composable
-fun SettingToggle(title: String, sub: String, key: String, default: Boolean) {
-    val ctx = LocalContext.current
-    var v by remember { mutableStateOf(Prefs.bool(ctx, key, default)) }
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 16.sp)
-            if (sub.isNotEmpty()) Text(sub, color = SecondaryText, fontSize = 13.sp)
-        }
-        Switch(v, { v = it; Prefs.setBool(ctx, key, it) })
-    }
-}
-
-@Composable
-fun SettingsScreen(me: User, onLogout: () -> Unit) {
-    val ctx = LocalContext.current
-    var textSize by remember { mutableIntStateOf(Prefs.int(ctx, "text_size", 16)) }
-    var snowMode by remember { mutableStateOf(Prefs.str(ctx, "snow_mode", "seasonal")) }
-    var theme by remember { mutableStateOf(Prefs.str(ctx, "theme", "system")) }
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        item {
-            Column(Modifier.fillMaxWidth().padding(vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                Avatar(me.name.ifEmpty { me.phone }, 88)
-                Spacer(Modifier.height(10.dp))
-                Text(me.name.ifEmpty { "No name" }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text(me.phone, color = Color.Gray)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Lock, null, tint = Blue, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Direct and secret chats are end-to-end encrypted",
-                        color = Color.Gray, fontSize = 13.sp)
-                }
-            }
-            Text("Appearance", fontWeight = FontWeight.Bold, color = AccentText)
-            Row(Modifier.padding(vertical = 8.dp)) {
-                listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (v, l) ->
-                    FilterChip(theme == v, { theme = v; Prefs.setStr(ctx, "theme", v) },
-                        label = { Text(l) }, modifier = Modifier.padding(end = 8.dp))
-                }
-            }
-            SettingToggle("Animations", "Turn off on weak phones for less lag", "animations", true)
-            Text("Chat settings", fontWeight = FontWeight.Bold, color = AccentText)
-            Text("Message text size: $textSize", Modifier.padding(top = 10.dp))
-            Slider(textSize.toFloat(), { textSize = it.toInt(); Prefs.setInt(ctx, "text_size", textSize) },
-                valueRange = 13f..22f, steps = 8)
-            SettingToggle("Enter to send", "", "enter_send", false)
-            SettingToggle("Raise to speak", "", "raise_speak", false)
-            Text("Christmas snow in chats", Modifier.padding(top = 8.dp))
-            Row(Modifier.padding(vertical = 8.dp)) {
-                listOf("seasonal" to "Seasonal", "on" to "On", "off" to "Off").forEach { (v, l) ->
-                    FilterChip(snowMode == v, { snowMode = v; Prefs.setStr(ctx, "snow_mode", v) },
-                        label = { Text(l) }, modifier = Modifier.padding(end = 8.dp))
-                }
-            }
-            Text("Notifications", fontWeight = FontWeight.Bold, color = AccentText)
-            SettingToggle("Message notifications", "", "notif_messages", true)
-            SettingToggle("Group notifications", "", "notif_groups", true)
-            SettingToggle("In-app sounds", "", "notif_sounds", true)
-            Text("Privacy and security", fontWeight = FontWeight.Bold, color = AccentText)
-            SettingToggle("Show online status", "", "privacy_online", true)
-            SettingToggle("Read receipts", "", "privacy_read", true)
-            SettingToggle("Secret chat self-destruct by default", "Timer in secret chats", "secret_timer", false)
-            Text("Faragram Premium (admin-controlled, per user)", fontWeight = FontWeight.Bold, color = AccentText)
-            SettingToggle("Premium badge", "Local, no payment", "premium_badge", true)
-            SettingToggle("Animated avatar", "", "premium_anim_avatar", true)
-            SettingToggle("Emoji reactions and animated emoji", "", "premium_emoji", true)
-            SettingToggle("Chat folders", "All / Personal / Groups", "premium_folders", true)
-            SettingToggle("Premium themes and wallpaper", "", "premium_themes", true)
-            SettingToggle("Larger uploads", "Server limit, no paywall", "premium_upload", true)
-            SettingToggle("Faster downloads", "No artificial limit", "premium_speed", true)
-            SettingToggle("Voice-to-text", "Where device supports it", "premium_voice_text", true)
-            SettingToggle("No ads", "Always", "premium_no_ads", true)
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = {
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT,
-                        "Join me on Faragram, our private chat app. Ask me for an invite code!")
-                }
-                ctx.startActivity(Intent.createChooser(send, "Invite friends"))
-            }, modifier = Modifier.fillMaxWidth()) { Text("Invite friends") }
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
-                Text("Log out", color = Color.Red)
-            }
-            Spacer(Modifier.height(24.dp))
-        }
-    }
-}
 
 /** Telegram-style formatting: **bold** __italic__ `mono` ||spoiler|| ~~strike~~ */
 @Composable
@@ -814,6 +703,8 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
     }
     Scaffold(
         topBar = {
+          GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+              RoundedCornerShape(999.dp), tintAlpha = 0.55f) {
             TopAppBar(
                 title = { Row(verticalAlignment = Alignment.CenterVertically) {
                     Avatar(chat.title, 40, online = chat.peerOnline); Spacer(Modifier.width(10.dp))
@@ -829,10 +720,10 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                     }
                 } },
                 navigationIcon = { IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color(0xFF1A1D21)) } },
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = AccentText) } },
                 actions = { IconButton(onClick={showSearch=!showSearch}){Icon(Icons.Default.Search,null)}
                     IconButton(onClick={ scope.launch{ try{Api.call("PATCH","/chats/${chat.id}/state",JSONObject().put("muted",true))}catch(_:Exception){} } }){Icon(Icons.Default.NotificationsOff,null)} },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = GlassLight, titleContentColor = Color(0xFF1A1D21)))
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, titleContentColor = MaterialTheme.colorScheme.onSurface)) }
         },
         bottomBar = {
             Column {
@@ -858,6 +749,7 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                 GlassSurface(Modifier.weight(1f), RoundedCornerShape(24.dp)) {
                 TextField(input, { input = it }, placeholder = { Text("Message", color = SecondaryText) },
                     leadingIcon = { Icon(Icons.Default.EmojiEmotions, null, tint = SecondaryText) },
+                    trailingIcon = { Icon(Icons.Default.AttachFile, "Attach", tint = SecondaryText) },
                     colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent,
                         unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
                         unfocusedIndicatorColor = Color.Transparent),
@@ -890,30 +782,44 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                         } catch (_: Exception) { input = body }
                     }
                 }, containerColor = Blue, shape = CircleShape) {
-                    Icon(Icons.AutoMirrored.Filled.Send, null, tint = Color.White)
+                    androidx.compose.animation.AnimatedContent(input.isBlank(), label = "sendMic") { blank ->
+                        Icon(if (blank) Icons.Default.Mic else Icons.AutoMirrored.Filled.Send,
+                            if (blank) "Voice message" else "Send", tint = Color.White)
+                    }
                 }
             }
             }
         }
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) { ChatWallpaper()
+        Box(Modifier.padding(pad).fillMaxSize().glassSource()) { ChatWallpaper()
         if (Prefs.snowEnabled(ctx)) SnowOverlay()
         Column {
-        msgs.firstOrNull{it.pinned}?.let{ pm-> Row(Modifier.fillMaxWidth().background(GlassLight).padding(horizontal=14.dp,vertical=6.dp)){
+        msgs.firstOrNull{it.pinned}?.let{ pm-> Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp).clip(RoundedCornerShape(14.dp)).background(if (isDark()) Color(0xFF232E3B).copy(alpha=0.85f) else Color.White.copy(alpha=0.85f)).padding(horizontal=14.dp,vertical=8.dp)){
             Icon(Icons.Default.PushPin,null,tint=AccentText,modifier=Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
             Text("Pinned: ${pm.body.take(80)}",fontSize=13.sp) } }
+        if (msgs.isNotEmpty()) Box(Modifier.fillMaxWidth().padding(top = 6.dp),
+            contentAlignment = Alignment.Center) {
+            Box(Modifier.clip(RoundedCornerShape(999.dp))
+                .background(Color.Black.copy(alpha = 0.28f))
+                .padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Text("Today", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+        }
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()
             .padding(horizontal = 10.dp, vertical = 8.dp)) {
             items(msgs.filter{searchQ.isBlank()||it.body.contains(searchQ,true)}, key = { it.id }) { m ->
                 val mine = m.senderId == me.id
                 Row(Modifier.animateItem().messageEnter(mine, m.id).fillMaxWidth().padding(vertical = 3.dp),
                     horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
-                    val dark = isSystemInDarkTheme()
+                    val dark = isDark()
+                    UiState.version
+                    val br = Prefs.int(ctx, "bubble_radius", 17).dp
+                    val tail = (br.value * 0.35f).dp
                     Column(Modifier.widthIn(max = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp>=840) 560.dp else 320.dp)
-                        .shadow(1.dp, if (mine) RoundedCornerShape(17.dp, 17.dp, 6.dp, 17.dp)
-                              else RoundedCornerShape(17.dp, 17.dp, 17.dp, 6.dp))
-                        .clip(if (mine) RoundedCornerShape(17.dp, 17.dp, 6.dp, 17.dp)
-                              else RoundedCornerShape(17.dp, 17.dp, 17.dp, 6.dp))
+                        .shadow(1.dp, if (mine) RoundedCornerShape(br, br, tail, br)
+                              else RoundedCornerShape(br, br, br, tail))
+                        .clip(if (mine) RoundedCornerShape(br, br, tail, br)
+                              else RoundedCornerShape(br, br, br, tail))
                         .combinedClickable(onClick={},onLongClick={menuFor=m})
                         .background(if (mine) (if (dark) BubbleMeDark else BubbleMe)
                                     else (if (dark) BubbleInDark else Color.White))
@@ -924,7 +830,7 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                         if(m.forwardedFrom.isNotEmpty()) Text("Forwarded from ${m.forwardedFrom}",color=AccentText,fontSize=12.sp)
                         if(m.replyTo!=null) Text("↩ Reply",color=AccentText,fontSize=12.sp)
                         FormattedText(m.body, Prefs.int(ctx, "text_size", 16),
-                            if (isSystemInDarkTheme()) Color(0xFFE9EEF4) else Color(0xFF1A1D21))
+                            if (isDark()) Color(0xFFE9EEF4) else Color(0xFF1A1D21))
                         if(m.kind=="poll") m.pollOptions.forEachIndexed{idx,opt->
                             val total=m.pollVotes.values.sum().coerceAtLeast(1)
                             OutlinedButton(onClick={scope.launch{try{Api.call("POST","/chats/${chat.id}/messages/${m.id}/vote",JSONObject().put("option_index",idx));load()}catch(_:Exception){}}},
@@ -944,7 +850,7 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
             }
             if (typing) item {
                 Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                    Box(Modifier.clip(RoundedCornerShape(17.dp, 17.dp, 17.dp, 6.dp))
+                    Box(Modifier.clip(RoundedCornerShape(br, br, br, tail))
                         .background(Color.White).padding(horizontal = 12.dp, vertical = 9.dp)) { TypingDots() }
                 }
             }
