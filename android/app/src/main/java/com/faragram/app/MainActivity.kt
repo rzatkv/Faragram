@@ -200,10 +200,9 @@ fun App() {
         Prefs.setStr(ctx, "snow_mode", "on")
         me = User(1, "Demo mode - offline", "Reza (Demo)", "reza_demo")
     }
-    if (me == null) {
-        LoginScreen(prefs, onError = { error = it }, onDemo = { enterDemo() }) { user -> me = user }
-    } else {
-        HomeScreen(me!!, onLogout = {
+    AnimatedScreen(me == null) { isLogin ->
+        if (isLogin) LoginScreen(prefs, onError = { error = it }, onDemo = { enterDemo() }) { user -> me = user }
+        else HomeScreen(me!!, onLogout = {
             Demo.enabled = false
             Api.token = ""; prefs.edit().remove("token").apply(); me = null
         })
@@ -406,7 +405,9 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
         if (!Demo.enabled) Api.ws { scope.launch { try { loadChats() } catch (_: Exception) {} } }
     }
     if (openChat != null) {
-        ChatScreen(me, openChat!!) { openChat = null; scope.launch { try { loadChats() } catch (_: Exception) {} } }
+        AnimatedScreen(openChat!!.id) {
+            ChatScreen(me, openChat!!) { openChat = null; scope.launch { try { loadChats() } catch (_: Exception) {} } }
+        }
         return
     }
     Scaffold(
@@ -419,8 +420,10 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                 })
         },
         floatingActionButton = {
-            if (tab == 0) FloatingActionButton(onClick = { tab = 1 }, containerColor = Blue, modifier = Modifier.size(56.dp).padding(bottom = 64.dp),
-                shape = CircleShape) { Icon(Icons.Default.Edit, "New message", tint = Color.White) }
+            FabEnter(tab == 0) {
+                FloatingActionButton(onClick = { tab = 1 }, containerColor = Blue, modifier = Modifier.size(56.dp).padding(bottom = 64.dp),
+                    shape = CircleShape) { Icon(Icons.Default.Edit, "New message", tint = Color.White) }
+            }
         },
         bottomBar = {
             GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp).height(55.dp)) {
@@ -428,9 +431,11 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                     listOf(Triple(0, Icons.Default.Chat, "Chats"), Triple(1, Icons.Default.Contacts, "Contacts"),
                         Triple(2, Icons.Default.Settings, "Settings")).forEach { (i, icon, label) ->
                         val sel = tab == i
+                        val pill by androidx.compose.animation.animateColorAsState(
+                            if (sel) SelectedPill else Color.Transparent, label = "tabPill")
                         Row(Modifier.weight(1f).height(43.dp).clip(RoundedCornerShape(999.dp))
-                            .background(if (sel) SelectedPill else Color.Transparent)
-                            .clickable { tab = i }, horizontalArrangement = Arrangement.Center,
+                            .background(pill)
+                            .pressScale { tab = i }, horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically) {
                             Icon(icon, label, tint = if (sel) AccentText else SecondaryText, modifier = Modifier.size(21.dp))
                             if (sel) { Spacer(Modifier.width(5.dp)); Text(label, color = AccentText, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
@@ -440,7 +445,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
             }
         }
     ) { pad ->
-        Box(Modifier.padding(pad)) {
+        AnimatedScreen(tab, Modifier.padding(pad)) { tab ->
             when (tab) {
                 0 -> Column {
                         var folder by remember { mutableStateOf("All") }
@@ -458,7 +463,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                             listOf("All", "Personal", "Groups").forEach { f ->
                                 Box(Modifier.height(28.dp).clip(RoundedCornerShape(999.dp))
                                     .background(if (folder == f) FolderPill else Color.Transparent)
-                                    .clickable { folder = f }.padding(horizontal = 14.dp),
+                                    .pressScale { folder = f }.padding(horizontal = 14.dp),
                                     contentAlignment = Alignment.Center) {
                                     Text(f, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                                         color = if (folder == f) Color(0xFF298ACF) else SecondaryText)
@@ -472,7 +477,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                         if (visible.isEmpty()) Empty("No chats yet. Start from Contacts.")
                         else LazyColumn {
                         items(visible, key = { it.id }) { c ->
-                            Row(Modifier.fillMaxWidth().clickable { openChat = c }.padding(horizontal = 12.dp, vertical = 9.dp),
+                            Row(Modifier.animateItem().fillMaxWidth().pressScale { openChat = c }.padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Avatar(c.title, online = c.peerOnline)
                                 Spacer(Modifier.width(12.dp))
@@ -502,7 +507,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                 1 -> if (contacts.isEmpty()) Empty("No contacts yet. Add one with the button above.")
                      else LazyColumn {
                         items(contacts, key = { it.id }) { c ->
-                            Row(Modifier.fillMaxWidth().clickable {
+                            Row(Modifier.animateItem().fillMaxWidth().pressScale {
                                 scope.launch {
                                     try {
                                         if (c.user == null) { error = "This contact is not on Faragram yet"; return@launch }
@@ -737,6 +742,7 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var destruct by remember { mutableIntStateOf(if (chat.kind == "secret") 60 else 0) }
     var schedule by remember { mutableIntStateOf(0) }
+    var typing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val ctx = LocalContext.current
@@ -780,7 +786,7 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                     Avatar(chat.title, 40, online = chat.peerOnline); Spacer(Modifier.width(10.dp))
                     Column {
                         Text(chat.title, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                        Text(when {
+                        if (typing) TypingDots(AccentText) else Text(when {
                                 chat.kind == "group" -> "group"
                                 chat.peerOnline -> "online"
                                 chat.kind == "secret" -> "secret chat, end-to-end encrypted"
@@ -834,6 +840,7 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                                 Prefs.setStr(ctx, "outbox", q.toString())
                             }
                             load()
+                            if (Demo.enabled) { typing = true; delay(1400); typing = false; load() }
                         } catch (_: Exception) { input = body }
                     }
                 }, containerColor = Blue, shape = CircleShape) {
@@ -849,7 +856,7 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
             .padding(horizontal = 10.dp, vertical = 8.dp)) {
             items(msgs, key = { it.id }) { m ->
                 val mine = m.senderId == me.id
-                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                Row(Modifier.animateItem().messageEnter(mine, m.id).fillMaxWidth().padding(vertical = 3.dp),
                     horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
                     val dark = isSystemInDarkTheme()
                     Column(Modifier.widthIn(max = 300.dp)
@@ -873,6 +880,12 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                                 fontWeight = FontWeight.Bold)
                         }
                     }
+                }
+            }
+            if (typing) item {
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Box(Modifier.clip(RoundedCornerShape(17.dp, 17.dp, 17.dp, 6.dp))
+                        .background(Color.White).padding(horizontal = 12.dp, vertical = 9.dp)) { TypingDots() }
                 }
             }
         }
