@@ -345,6 +345,7 @@ fun LoginScreen(prefs: android.content.SharedPreferences, onError: (String) -> U
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(me: User, onLogout: () -> Unit) {
+    val ctx = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var chats by remember { mutableStateOf<List<ChatItem>>(emptyList()) }
     var contacts by remember { mutableStateOf<List<ContactItem>>(emptyList()) }
@@ -512,7 +513,8 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                             HorizontalDivider(color = Color(0xFFEEEEEE))
                         }
                      }
-                else -> SettingsScreen(me, onLogout)
+                2 -> SettingsScreen(me, onLogout)
+                else -> ProfileScreen(me, onLogout)
             }
         }
         // floating glass header
@@ -526,8 +528,24 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                     modifier = Modifier.weight(1f))
                 IconButton(onClick = { showGroup = true }) {
                     Icon(Icons.Default.GroupAdd, "New group", tint = AccentText) }
-                IconButton(onClick = { showAdd = true }) {
-                    Icon(Icons.Default.PersonAdd, "Add contact", tint = AccentText) }
+                var overflow by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { overflow = true }) {
+                        Icon(Icons.Default.MoreVert, "More", tint = AccentText) }
+                    DropdownMenu(overflow, { overflow = false }) {
+                        DropdownMenuItem(text = { Text("New Group") },
+                            onClick = { overflow = false; showGroup = true })
+                        DropdownMenuItem(text = { Text("New Contact") },
+                            onClick = { overflow = false; showAdd = true })
+                        DropdownMenuItem(text = { Text("Saved Messages") },
+                            onClick = { overflow = false; tab = 2 })
+                        DropdownMenuItem(text = { Text("Night Mode") },
+                            onClick = { overflow = false
+                                val ctx2 = ctx
+                                Prefs.setStr(ctx2, "theme",
+                                    if (Prefs.str(ctx2, "theme", "system") == "dark") "light" else "dark") })
+                    }
+                }
             }
         }
         // FAB above the glass bar
@@ -543,7 +561,8 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
             items = listOf(
                 NavItem(Icons.Default.Chat, "Chats", chats.sumOf { it.unread }),
                 NavItem(Icons.Default.Contacts, "Contacts"),
-                NavItem(Icons.Default.Settings, "Settings")),
+                NavItem(Icons.Default.Settings, "Settings"),
+                NavItem(Icons.Default.Person, "Profile")),
             selected = tab, onSelect = { tab = it },
             modifier = Modifier.align(Alignment.BottomCenter)
                 .padding(horizontal = 16.dp, vertical = 12.dp))
