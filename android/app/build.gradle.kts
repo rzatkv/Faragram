@@ -11,10 +11,12 @@ android {
         minSdk = 24
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.2.0"
+        // Own server: set at build time, never shown in signup UI.
+        buildConfigField("String", "SERVER_URL", "\"${System.getenv("FARAGRAM_SERVER_URL") ?: "https://api.faragram.example"}\"")
     }
     buildTypes { release { isMinifyEnabled = false } }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
@@ -30,4 +32,5 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.google.android.gms:play-services-auth:21.3.0") // SMS Retriever auto-read
 }

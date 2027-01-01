@@ -32,7 +32,10 @@ class User(Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True)
     phone = Column(String(20), unique=True, nullable=False, index=True)
-    name = Column(String(120), default="")
+    name = Column(String(120), default="")  # first name, required at profile setup
+    last_name = Column(String(120), default="")
+    photo = Column(Text, nullable=True)  # small base64 jpeg/png avatar, optional
+    settings = Column(Text, nullable=True)  # JSON client settings incl. local premium flags
     username = Column(String(64), unique=True, nullable=True)
     bio = Column(String(255), default="")
     public_key = Column(Text, nullable=True)  # base64 X.509 EC P-256 public key, published by device
@@ -113,6 +116,8 @@ class Message(Base):
     reply_to_id = Column(Integer, ForeignKey("messages.id"), nullable=True)
     edited_at = Column(DateTime, nullable=True)
     deleted = Column(Boolean, default=False)
+    expires_at = Column(DateTime, nullable=True)  # self-destruct
+    scheduled_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=now, index=True)
 
 app = FastAPI(title="Faragram API", version="0.1.0")
@@ -170,7 +175,11 @@ def current_user(authorization: str = Header(default=""), s=Depends(db)) -> User
     if not u: raise HTTPException(401, "کاربر پیدا نشد")
     return u
 
-def user_json(u): return {"id": u.id, "phone": u.phone, "name": u.name, "username": u.username,
+def user_json(u): return {"id": u.id, "phone": u.phone, "name": u.name, "first_name": u.name,
+                          "last_name": getattr(u, "last_name", "") or "",
+                          "photo": getattr(u, "photo", None),
+                          "profile_complete": bool((u.name or "").strip()),
+                          "username": u.username,
                           "bio": u.bio, "is_online": bool(u.is_online),
                           "last_seen": u.last_seen.isoformat() if u.last_seen else None,
                           "public_key": u.public_key, "key_alg": u.key_alg}
@@ -179,20 +188,28 @@ def msg_json(m, s):
     return {"id": m.id, "chat_id": m.chat_id, "sender_id": m.sender_id,
             "sender_name": sender.name if sender else "", "body": "" if m.deleted else m.body,
             "reply_to_id": m.reply_to_id, "deleted": bool(m.deleted),
-            "encrypted": bool(m.encrypted), "nonce": m.nonce,
+            "encrypted": bool(m.encrypted), "nonce": m.nonce, "expires_at": m.expires_at.isoformat() if getattr(m,"expires_at",None) else None, "scheduled_at": m.scheduled_at.isoformat() if getattr(m,"scheduled_at",None) else None,
             "created_at": m.created_at.isoformat() if m.created_at else None}
 
-class PhoneIn(BaseModel): phone: str; invite_code: str = ""
-class VerifyIn(BaseModel): phone: str; code: str; name: str = ""
-class ProfileIn(BaseModel): name: str = ""; username: str | None = None; bio: str = ""
+class PhoneIn(BaseModel): phone: str; invite_code: str = ""  # invite ignored here, asked after OTP
+class VerifyIn(BaseModel): phone: str; code: str; name: str = ""; invite_code: str = ""
+class CompleteSignupIn(BaseModel):
+    pending_token: str; invite_code: str; first_name: str = ""; last_name: str = ""
+    photo_base64: str | None = None
+class ProfileIn(BaseModel):
+    name: str = ""; first_name: str = ""; last_name: str = ""
+    username: str | None = None; bio: str = ""; photo_base64: str | None = None
+class SettingsIn(BaseModel): settings: dict = Field(default_factory=dict)
 class ContactIn(BaseModel): phone: str; name: str = ""
-class DirectIn(BaseModel): user_id: int | None = None; phone: str | None = None
+class DirectIn(BaseModel): user_id: int | None = None; phone: str | None = None; secret: bool = False
 class GroupIn(BaseModel): title: str; member_ids: list[int] = Field(default_factory=list)
 class MessageIn(BaseModel):
     body: str = Field(max_length=65536)
     reply_to_id: int | None = None
     encrypted: bool = False
     nonce: str | None = Field(default=None, max_length=64)
+    destruct_seconds: int | None = Field(default=None, ge=1, le=604800)
+    schedule_seconds: int | None = Field(default=None, ge=1, le=31536000)
 class PublicKeyIn(BaseModel):
     public_key: str = Field(min_length=40, max_length=4096)
     key_alg: str = "ECDH-P256-HKDF-SHA256-AES256GCM"
@@ -235,18 +252,29 @@ def request_otp(data: PhoneIn, request: Request, s=Depends(db)):
     rate_limit(f"otp-phone:{phone}", int(os.getenv("OTP_PER_PHONE_HOUR", "10")))
     rate_limit(f"otp-ip:{request.client.host if request.client else '?'}", int(os.getenv("OTP_PER_IP_HOUR", "30")))
     existing = s.scalar(select(User.id).where(User.phone == phone))
-    invite_code = (data.invite_code or "").strip()
-    if not existing and not valid_invite(s, invite_code):
-        raise HTTPException(403, "invite_required")
     code = f"{secrets.randbelow(100000):05d}"
     s.add(Otp(phone=phone, code_hash=hmac.new(SECRET.encode(), (phone+code).encode(), hashlib.sha256).hexdigest(),
               expires_at=now()+timedelta(seconds=OTP_TTL),
-              invite_code=None if existing else invite_code))
+              invite_code=None))
     s.commit()
     # Production: send `code` via SMS provider here. Never log/return it outside dev.
-    out = {"ok": True, "expires_in": OTP_TTL}
+    out = {"ok": True, "expires_in": OTP_TTL, "is_new_user": not existing}
     if DEV_MODE: out["dev_code"] = code
     return out
+
+def pending_token(phone):
+    n=datetime.now(timezone.utc)
+    return jwt.encode({"sub": phone, "type": "pending_signup", "iss": "faragram",
+                       "iat": n, "exp": n+timedelta(minutes=15)}, SECRET, algorithm="HS256")
+
+def clean_photo(photo):
+    if not photo: return None
+    if len(photo) > 2_800_000: raise HTTPException(422, "photo_too_large")
+    try: raw = base64.b64decode(photo, validate=True)
+    except Exception: raise HTTPException(422, "invalid_photo")
+    if not (raw[:3] == b"\xff\xd8\xff" or raw[:8] == b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(422, "invalid_photo")
+    return photo
 
 @app.post("/auth/verify-otp")
 def verify_otp(data: VerifyIn, s=Depends(db)):
@@ -261,14 +289,39 @@ def verify_otp(data: VerifyIn, s=Depends(db)):
     otp.used = True
     u = s.scalar(select(User).where(User.phone == phone))
     if not u:
-        inv = valid_invite(s, otp.invite_code or "")
-        if not inv: s.commit(); raise HTTPException(403, "invite_required")
+        # Invite is asked only AFTER the verification code, Telegram-style.
+        inv = valid_invite(s, data.invite_code or "")
+        if not inv:
+            s.commit()
+            return {"needs_invite": True, "is_new_user": True,
+                    "pending_token": pending_token(phone)}
         inv.used_count = (inv.used_count or 0) + 1
         u = User(phone=phone, name=data.name.strip()); s.add(u); s.flush()
         s.add(InviteUse(invite_id=inv.id, user_id=u.id, phone=phone))
     elif data.name.strip() and not u.name: u.name = data.name.strip()
     u.is_online = True; u.last_seen = now(); s.commit()
-    return {"token": make_token(u), "user": user_json(u)}
+    return {"token": make_token(u), "user": user_json(u), "is_new_user": False,
+            "needs_profile": not bool((u.name or "").strip())}
+
+@app.post("/auth/complete-signup")
+def complete_signup(data: CompleteSignupIn, s=Depends(db)):
+    try:
+        payload = jwt.decode(data.pending_token, SECRET, algorithms=["HS256"])
+        if payload.get("type") != "pending_signup": raise ValueError()
+        phone = norm_phone(payload["sub"])
+    except Exception: raise HTTPException(401, "pending_signup_expired")
+    if s.scalar(select(User.id).where(User.phone == phone)):
+        raise HTTPException(409, "already_registered")
+    inv = valid_invite(s, data.invite_code or "")
+    if not inv: raise HTTPException(403, "invite_required")
+    if not data.first_name.strip(): raise HTTPException(422, "first_name_required")
+    inv.used_count = (inv.used_count or 0) + 1
+    u = User(phone=phone, name=data.first_name.strip()[:120],
+             last_name=data.last_name.strip()[:120], photo=clean_photo(data.photo_base64))
+    s.add(u); s.flush()
+    s.add(InviteUse(invite_id=inv.id, user_id=u.id, phone=phone))
+    u.is_online = True; u.last_seen = now(); s.commit()
+    return {"token": make_token(u), "user": user_json(u), "is_new_user": True}
 
 @app.get("/me")
 def me(u: User = Depends(current_user)): return user_json(u)
@@ -282,7 +335,31 @@ def update_me(data: ProfileIn, u: User = Depends(current_user), s=Depends(db)):
         other = s.scalar(select(User).where(User.username == un, User.id != u.id))
         if other: raise HTTPException(409, "نام کاربری گرفته شده است")
         u.username = un
+    if data.first_name.strip(): u.name = data.first_name.strip()[:120]
+    u.last_name = data.last_name.strip()[:120]
+    if data.photo_base64 is not None: u.photo = clean_photo(data.photo_base64)
     s.commit(); return user_json(u)
+
+@app.post("/me/profile")
+def setup_profile(data: ProfileIn, u: User = Depends(current_user), s=Depends(db)):
+    first = (data.first_name or data.name).strip()
+    if not first: raise HTTPException(422, "first_name_required")
+    u.name = first[:120]; u.last_name = data.last_name.strip()[:120]
+    u.bio = data.bio.strip()
+    if data.photo_base64 is not None: u.photo = clean_photo(data.photo_base64)
+    s.commit(); return user_json(u)
+
+@app.get("/me/settings")
+def get_settings(u: User = Depends(current_user)):
+    import json as _json
+    try: return {"settings": _json.loads(u.settings) if u.settings else {}}
+    except Exception: return {"settings": {}}
+
+@app.put("/me/settings")
+def put_settings(data: SettingsIn, u: User = Depends(current_user), s=Depends(db)):
+    import json as _json
+    blob = _json.dumps(data.settings)[:16384]
+    u.settings = blob; s.commit(); return {"ok": True, "settings": data.settings}
 
 @app.put("/me/public-key")
 def publish_public_key(data: PublicKeyIn, u: User = Depends(current_user), s=Depends(db)):
@@ -363,10 +440,10 @@ def direct(data: DirectIn, u: User = Depends(current_user), s=Depends(db)):
                        Member.chat_id.in_(my_ids))).all()
     for cid in shared:
         chat = s.get(Chat, cid)
-        if chat and chat.kind == "direct":
+        if chat and chat.kind == ("secret" if data.secret else "direct"):
             ids = {m.user_id for m in s.scalars(select(Member).where(Member.chat_id == cid)).all()}
             if ids == {u.id, target.id}: return chat_json(s, chat, u.id)
-    chat = Chat(kind="direct", created_by=u.id); s.add(chat); s.flush()
+    chat = Chat(kind="secret" if data.secret else "direct", created_by=u.id); s.add(chat); s.flush()
     s.add_all([Member(chat_id=chat.id, user_id=u.id), Member(chat_id=chat.id, user_id=target.id)])
     s.commit(); return chat_json(s, chat, u.id)
 
@@ -391,7 +468,13 @@ def chats(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
 def messages(chat_id: int, before_id: int | None = None, limit: int = 50,
              u: User = Depends(current_user), s=Depends(db)):
     require_member(s, chat_id, u.id)
-    q = select(Message).where(Message.chat_id == chat_id)
+    # self-destruct purge + scheduled hidden until due (sender sees own scheduled)
+    for m in s.scalars(select(Message).where(Message.chat_id == chat_id,
+                       Message.expires_at.is_not(None), Message.expires_at < now())).all():
+        m.body = ""; m.deleted = True
+    s.commit()
+    q = select(Message).where(Message.chat_id == chat_id, Message.deleted == False,
+        (Message.scheduled_at.is_(None)) | (Message.scheduled_at <= now()) | (Message.sender_id == u.id))
     if before_id: q = q.where(Message.id < before_id)
     rows = s.scalars(q.order_by(Message.id.desc()).limit(min(limit, 200))).all()
     return [msg_json(m, s) for m in reversed(rows)]
@@ -417,9 +500,14 @@ async def send_message(chat_id: int, data: MessageIn, u: User = Depends(current_
             nonce_raw = base64.b64decode(data.nonce or "", validate=True)
         except Exception: raise HTTPException(422, "invalid_ciphertext")
         if len(ct) < 17 or len(nonce_raw) != 12: raise HTTPException(422, "invalid_ciphertext")
+    chat = s.get(Chat, chat_id)
+    if chat and chat.kind == "secret" and not data.encrypted:
+        raise HTTPException(422, "secret_chat_requires_e2ee")
     m = Message(chat_id=chat_id, sender_id=u.id, body=data.body.strip(),
                 reply_to_id=data.reply_to_id, encrypted=data.encrypted,
-                nonce=data.nonce if data.encrypted else None)
+                nonce=data.nonce if data.encrypted else None,
+                expires_at=now()+timedelta(seconds=data.destruct_seconds) if data.destruct_seconds else None,
+                scheduled_at=now()+timedelta(seconds=data.schedule_seconds) if data.schedule_seconds else None)
     s.add(m); s.commit()
     payload = {"type": "message", "message": msg_json(m, s)}
     member_ids = [x.user_id for x in s.scalars(select(Member).where(Member.chat_id == chat_id)).all()]

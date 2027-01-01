@@ -121,3 +121,37 @@ Read-only workflow permissions, concurrency cancellation, timeouts.
 - Back up every skill, Space and CI change to Muse-Data after the task
   and verify the remote head before claiming backup.
 - Do not change his FlowDS WHMCS module repo yet. No AutoDS anything.
+
+## Update 2027-01-01 evening: onboarding, settings, premium, snow, secret chat
+
+- No server URL in signup UI. Own VPS address baked at build time via
+  FARAGRAM_SERVER_URL BuildConfig. One-command server installer: install.sh
+  (Docker Compose, generated secrets, DEV_MODE=false, health check).
+- Onboarding Telegram-style: phone -> verification code (SMS Retriever
+  auto-read auto-fill plus manual; needs app hash in SMS text and a real
+  SMS provider, not wired yet, dev_code in DEV_MODE) -> invite code only
+  after OTP for new users (pending_token 15 min, POST /auth/complete-signup)
+  -> profile: first name required, last name and photo optional, editable later.
+- Settings: appearance theme, animations off for weak phones, chat settings
+  (text size, enter to send), notifications, privacy, Christmas snow
+  (seasonal Dec 20-Jan 7 / on / off, capped 70 flakes ~30fps Canvas),
+  Premium features free locally: badge, animated avatar, emoji reactions,
+  folders, themes, larger uploads, faster downloads, voice-to-text, no ads.
+  Settings sync via GET/PUT /me/settings, cached in SharedPreferences.
+- Secret Chat: kind=secret, server rejects plaintext (422), E2EE required,
+  self-destruct timer chips (5s/1m/1h/1d) backend expires_at purge on read,
+  scheduled messages schedule_seconds hidden until due. Formatting:
+  **bold** __italic__ `mono` ||spoiler|| ~~strike~~ rendered in bubbles.
+- Offline-friendly for internet outages: outgoing queue in SharedPreferences
+  retried on chat open; invite friends share sheet. Android focus.
+- Performance: LazyColumn keys, capped snow, no heavy blur, animations toggle.
+
+## Telegram feature roadmap remaining (patterns only, no GPL code/assets copied)
+
+Done: direct/group/secret chat, E2EE direct+secret, typing/online, read
+receipts, folders, formatting, spoiler, self-destruct, scheduled, reactions
+setting, themes, snow. Remaining: media/file/voice messages, stickers/GIF,
+polls, location, calls/video, bots, channels/stories (Reza excluded),
+multi-device sessions, passcode/biometric lock, proxy support, group E2EE
+sender keys, forward secrecy ratchet, push notifications FCM, SMS provider,
+Play integrity/app hash registration, iOS/web clients.

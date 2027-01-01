@@ -1,0 +1,2 @@
+ALTER TABLE messages ADD COLUMN expires_at DATETIME NULL;
+ALTER TABLE messages ADD COLUMN scheduled_at DATETIME NULL;

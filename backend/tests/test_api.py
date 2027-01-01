@@ -11,17 +11,29 @@ def make_invite(c, **kw):
     assert r.status_code == 200, r.text
     return r.json()
 def login(c, phone, name, invite=''):
-    r = c.post('/auth/request-otp', json={'phone': phone, 'invite_code': invite})
+    r = c.post('/auth/request-otp', json={'phone': phone})
     assert r.status_code == 200, r.text
     code = r.json()['dev_code']
     r = c.post('/auth/verify-otp', json={'phone': phone, 'code': code, 'name': name})
     assert r.status_code == 200, r.text
+    if r.json().get('needs_invite'):
+        assert invite, 'new user must get invite step after OTP'
+        r = c.post('/auth/complete-signup', json={'pending_token': r.json()['pending_token'],
+                   'invite_code': invite, 'first_name': name})
+        assert r.status_code == 200, r.text
     return r.json()['token'], r.json()['user']
 def test_invite_required_and_admin():
     with TestClient(app) as c:
         assert c.get('/health').json()['ok']
-        assert c.post('/auth/request-otp', json={'phone': '09120000001'}).status_code == 403
-        assert c.post('/auth/request-otp', json={'phone': '09120000001', 'invite_code': 'NOPE'}).status_code == 403
+        # OTP first, invite after: request-otp never asks invite
+        _r = c.post('/auth/request-otp', json={'phone': '09120000001'})
+        assert _r.status_code == 200 and _r.json()['is_new_user']
+        _v = c.post('/auth/verify-otp', json={'phone': '09120000001', 'code': _r.json()['dev_code']})
+        assert _v.json()['needs_invite'] and _v.json()['pending_token']
+        assert c.post('/auth/complete-signup', json={'pending_token': _v.json()['pending_token'],
+                      'invite_code': 'NOPE', 'first_name': 'X'}).status_code == 403
+        assert c.post('/auth/complete-signup', json={'pending_token': _v.json()['pending_token'],
+                      'invite_code': 'NOPE', 'first_name': ''}).status_code == 403
         assert c.get('/admin/api/stats').status_code == 401
         assert c.post('/admin/api/login', json={'password': 'wrong'}).status_code == 401
         assert c.post('/admin/api/login', json={'password': 'test-admin-pass'}).json()['token'] == 'test-admin-token'
@@ -32,14 +44,17 @@ def test_invite_required_and_admin():
         assert inv['active'] and inv['used_count'] == 0
         t1, u1 = login(c, '09120000001', 'Reza', 'WELCOME1')
         t2, u2 = login(c, '09120000002', 'Farnaz', 'WELCOME1')
-        assert c.post('/auth/request-otp', json={'phone': '09120000003', 'invite_code': 'WELCOME1'}).status_code == 403
+        _r = c.post('/auth/request-otp', json={'phone': '09120000003'}); _v = c.post('/auth/verify-otp', json={'phone': '09120000003', 'code': _r.json()['dev_code']})
+        assert c.post('/auth/complete-signup', json={'pending_token': _v.json()['pending_token'], 'invite_code': 'WELCOME1', 'first_name': 'Z'}).status_code == 403
         login(c, '09120000001', 'Reza')
         inv2 = make_invite(c, code='REVOKE1')
         assert c.post(f"/admin/api/invites/{inv2['id']}/revoke", headers=ADMIN).json()['revoked']
-        assert c.post('/auth/request-otp', json={'phone': '09120000004', 'invite_code': 'REVOKE1'}).status_code == 403
+        _r = c.post('/auth/request-otp', json={'phone': '09120000004'}); _v = c.post('/auth/verify-otp', json={'phone': '09120000004', 'code': _r.json()['dev_code']})
+        assert c.post('/auth/complete-signup', json={'pending_token': _v.json()['pending_token'], 'invite_code': 'REVOKE1', 'first_name': 'Z'}).status_code == 403
         inv3 = make_invite(c, code='OLD1', expires_days=-1)
         assert not inv3['active']
-        assert c.post('/auth/request-otp', json={'phone': '09120000005', 'invite_code': 'OLD1'}).status_code == 403
+        _r = c.post('/auth/request-otp', json={'phone': '09120000005'}); _v = c.post('/auth/verify-otp', json={'phone': '09120000005', 'code': _r.json()['dev_code']})
+        assert c.post('/auth/complete-signup', json={'pending_token': _v.json()['pending_token'], 'invite_code': 'OLD1', 'first_name': 'Z'}).status_code == 403
         stats = c.get('/admin/api/stats', headers=ADMIN).json()
         assert stats['users'] == 2 and stats['invites'] == 3
         assert len(c.get('/admin/api/users?limit=1&offset=0', headers=ADMIN).json()) == 1
@@ -85,3 +100,36 @@ def test_e2ee_ciphertext_only_and_security_headers():
         page = c.get('/health')
         assert page.headers.get('x-content-type-options') == 'nosniff'
         assert page.headers.get('x-frame-options') == 'DENY'
+
+
+def test_profile_and_settings():
+    import base64
+    with TestClient(app) as c:
+        inv = make_invite(c, code='PROF1')
+        t, u = login(c, '09120000021', 'Sara', 'PROF1')
+        h = {'Authorization': f'Bearer {t}'}
+        assert c.post('/me/profile', json={'first_name': ''}, headers=h).status_code == 422
+        png = base64.b64encode(b'\x89PNG\r\n\x1a\n' + bytes(20)).decode()
+        r = c.post('/me/profile', json={'first_name': 'Sara', 'last_name': 'Ahmadi', 'photo_base64': png}, headers=h)
+        assert r.status_code == 200 and r.json()['last_name'] == 'Ahmadi' and r.json()['profile_complete']
+        assert c.post('/me/profile', json={'first_name': 'Sara', 'photo_base64': 'aGVsbG8='}, headers=h).status_code == 422
+        assert c.put('/me/settings', json={'settings': {'snow': True, 'premium': True}}, headers=h).status_code == 200
+        assert c.get('/me/settings', headers=h).json()['settings']['snow'] is True
+
+def test_secret_self_destruct_scheduled():
+    import base64, time
+    with TestClient(app) as c:
+        inv = make_invite(c, code='SECRET1', max_uses=2)
+        t1,u1 = login(c,'09120000031','A','SECRET1'); t2,u2 = login(c,'09120000032','B','SECRET1')
+        h1={'Authorization':f'Bearer {t1}'}; h2={'Authorization':f'Bearer {t2}'}
+        chat=c.post('/chats/direct',json={'user_id':u2['id'],'secret':True},headers=h1).json()
+        assert chat['kind']=='secret'
+        assert c.post(f"/chats/{chat['id']}/messages",json={'body':'plain'},headers=h1).status_code==422
+        ct=base64.b64encode(bytes(48)).decode(); nonce=base64.b64encode(bytes(12)).decode()
+        r=c.post(f"/chats/{chat['id']}/messages",json={'body':ct,'encrypted':True,'nonce':nonce,'destruct_seconds':1},headers=h1)
+        assert r.status_code==200 and r.json()['expires_at']
+        r=c.post(f"/chats/{chat['id']}/messages",json={'body':ct,'encrypted':True,'nonce':nonce,'schedule_seconds':3600},headers=h1)
+        assert r.status_code==200
+        assert len(c.get(f"/chats/{chat['id']}/messages",headers=h2).json())==1  # scheduled hidden
+        time.sleep(1.2)
+        assert c.get(f"/chats/{chat['id']}/messages",headers=h2).json()==[]  # destructed
