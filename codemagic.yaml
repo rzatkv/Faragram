@@ -1,0 +1,34 @@
+workflows:
+  faragram-android:
+    name: Faragram Android debug APK
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      java: 17
+    triggering:
+      events: [push]
+      branch_patterns:
+        - pattern: main
+          include: true
+        - pattern: development
+          include: true
+    scripts:
+      - name: Install SDK packages
+        script: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - name: Ensure Gradle 8.9
+        script: |
+          if ! gradle --version 2>/dev/null | grep -q "Gradle 8.9"; then
+            curl -sL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+            unzip -q /tmp/gradle.zip -d /tmp
+            export PATH=/tmp/gradle-8.9/bin:$PATH
+          fi
+          gradle --version
+      - name: Build debug APK
+        script: |
+          export PATH=/tmp/gradle-8.9/bin:$PATH
+          cd android
+          gradle assembleDebug --no-daemon -Dorg.gradle.jvmargs=-Xmx2g --stacktrace
+    artifacts:
+      - android/app/build/outputs/apk/debug/*.apk
