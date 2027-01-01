@@ -133,6 +133,9 @@ import androidx.compose.ui.unit.sp
                 "data" -> SubPage("Data and Storage") { page = "main" } { DataPage() }
                 "premium" -> SubPage("Faragram Premium") { page = "main" } { PremiumPage() }
                 "devices" -> SubPage("Devices") { page = "main" } { DevicesPage(me) }
+                "account" -> SubPage("Account") { page = "main" } { AccountPage(me) }
+                "folders" -> SubPage("Chat Folders") { page = "main" } { FoldersPage() }
+                "power" -> SubPage("Power Saving") { page = "main" } { PowerPage() }
                 else -> SubPage("About") { page = "main" } { AboutPage() }
             }
         }
@@ -176,23 +179,30 @@ import androidx.compose.ui.unit.sp
                     Icon(Icons.Default.QrCode2, "QR code", tint = AccentText)
                 }
             }
-            SectionTitle("Settings")
             Card {
-                NavRow("Chat Settings", "Wallpaper, bubbles, text size", Icons.Default.ChatBubble,
-                    Color(0xFF2A9EF1)) { go("chat") }
-                NavRow("Appearance", "Night mode, glass, animations", Icons.Default.Palette,
-                    Color(0xFF7B6CFF)) { go("appearance") }
-                NavRow("Notifications and Sounds", "", Icons.Default.Notifications,
+                NavRow("Account", "Number, Username, Bio", Icons.Default.Person,
+                    Color(0xFF2A9EF1)) { go("account") }
+                NavRow("Chat Settings", "Wallpaper, Night Mode, Animations", Icons.Default.ChatBubble,
+                    Color(0xFF54CB68)) { go("chat") }
+                NavRow("Privacy & Security", "Last Seen, Devices, Passkeys", Icons.Default.Lock,
+                    Color(0xFF75787A)) { go("privacy") }
+                NavRow("Notifications", "Sounds, Calls, Badges", Icons.Default.Notifications,
                     Color(0xFFFF516A)) { go("notif") }
-                NavRow("Privacy and Security", "Secret chats, passcode, blocked", Icons.Default.Lock,
-                    Color(0xFF54CB68)) { go("privacy") }
-                NavRow("Data and Storage", "Auto-download, cache", Icons.Default.Storage,
-                    Color(0xFFFFA85C)) { go("data") }
-                NavRow("Devices", "This phone", Icons.Default.Devices, Color(0xFF28C9B7)) { go("devices") }
+                NavRow("Data and Storage", "Media download settings", Icons.Default.Storage,
+                    Color(0xFF28C9B7)) { go("data") }
+                NavRow("Chat Folders", "Sort chats into folders", Icons.Default.Folder,
+                    Color(0xFF665FFF)) { go("folders") }
+                NavRow("Devices", "Manage connected devices", Icons.Default.Devices,
+                    Color(0xFFFFA85C)) { go("devices") }
+                NavRow("Power Saving", "Reduce power usage on low charge", Icons.Default.BatterySaver,
+                    Color(0xFF54CB68)) { go("power") }
+                NavRow("Language", "English", Icons.Default.Language, Color(0xFF7B6CFF)) { go("about") }
             }
             Card {
                 NavRow("Faragram Premium", "All features free on your server", Icons.Default.Star,
                     Color(0xFFC1165E)) { go("premium") }
+                NavRow("Appearance", "Glass, themes, animations", Icons.Default.Palette,
+                    Color(0xFF2A9EF1)) { go("appearance") }
                 NavRow("Saved Messages", "Your cloud storage", Icons.Default.Bookmark,
                     Color(0xFF2A9EF1)) { go("about") }
                 NavRow("Invite Friends", "", Icons.Default.PersonAdd, Color(0xFF54CB68)) {
@@ -203,9 +213,6 @@ import androidx.compose.ui.unit.sp
                     }
                     ctx.startActivity(Intent.createChooser(send, "Invite friends"))
                 }
-            }
-            Card {
-                NavRow("Language", "English", Icons.Default.Language, Color(0xFF665FFF)) { go("about") }
                 NavRow("About Faragram", "Version 0.0.3", Icons.Default.Info, Color(0xFF75787A)) { go("about") }
             }
             Spacer(Modifier.height(14.dp))
@@ -430,6 +437,80 @@ import androidx.compose.ui.unit.sp
             Text("Private invite-only chat on your own Iranian VPS. Direct and secret chats " +
                 "are end-to-end encrypted. No stories, no channels, just chat.",
                 color = SecondaryText, fontSize = 14.sp)
+        }
+    }
+}
+
+
+@Composable private fun AccountPage(me: User) {
+    Card {
+        NavRow("Phone Number", me.phone, Icons.Default.Phone, Color(0xFF2A9EF1)) {}
+        NavRow("Username", if (me.username.isNullOrEmpty()) "Not set" else "@" + me.username,
+            Icons.Default.AlternateEmail, Color(0xFF54CB68)) {}
+        NavRow("Bio", "Add a few words about yourself", Icons.Default.Info, Color(0xFF75787A)) {}
+        NavRow("Birthday", "Not set", Icons.Default.Cake, Color(0xFFFF516A)) {}
+    }
+}
+
+@Composable private fun FoldersPage() {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+        item {
+            Card {
+                SettingToggle("All Chats", "", "folder_all", true, Icons.Default.Chat, Color(0xFF2A9EF1))
+                SettingToggle("Personal", "", "folder_personal", true)
+                SettingToggle("Groups", "", "folder_groups", true)
+                SettingToggle("Unread", "", "folder_unread", false)
+                SettingToggle("Show folder tabs", "Above chat list", "premium_folders", true)
+            }
+        }
+    }
+}
+
+@Composable private fun PowerPage() {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+        item {
+            Card {
+                SettingToggle("Power saving", "On low charge", "power_saving", false,
+                    Icons.Default.BatterySaver, Color(0xFF54CB68))
+                SettingToggle("Glass blur effects", "Off saves battery", "glass_blur", true)
+                SettingToggle("Animations", "", "animations", true)
+                SettingToggle("Autoplay videos", "", "autoplay_video", true)
+                SettingToggle("Animated stickers", "", "loop_stickers", true)
+            }
+        }
+    }
+}
+
+/** Profile tab, Telegram 12.4 four-tab layout: Chats, Contacts, Settings, Profile. */
+@Composable fun ProfileScreen(me: User, onLogout: () -> Unit) {
+    val dark = isDark()
+    LazyColumn(Modifier.fillMaxSize().background(if (dark) DarkRecessed else Color(0xFFF2F4F5)),
+        contentPadding = PaddingValues(top = 84.dp, bottom = 96.dp)) {
+        item {
+            Column(Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Avatar(me.name.ifEmpty { me.phone }, 96)
+                Spacer(Modifier.height(12.dp))
+                Text(me.name.ifEmpty { "No name" }, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text(if (Demo.enabled) "Demo mode, offline" else "online", color = AccentText, fontSize = 14.sp)
+            }
+            Card {
+                NavRow("Phone Number", me.phone, Icons.Default.Phone, Color(0xFF2A9EF1)) {}
+                NavRow("Username", if (me.username.isNullOrEmpty()) "Not set" else "@" + me.username,
+                    Icons.Default.AlternateEmail, Color(0xFF54CB68)) {}
+                NavRow("Bio", "Add a few words about yourself", Icons.Default.Info, Color(0xFF75787A)) {}
+                NavRow("Saved Messages", "Your cloud storage", Icons.Default.Bookmark, Color(0xFF2A9EF1)) {}
+                NavRow("My Groups", "", Icons.Default.Groups, Color(0xFF665FFF)) {}
+            }
+            Spacer(Modifier.height(14.dp))
+            Card {
+                Row(Modifier.fillMaxWidth().pressScale(onLogout).padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Logout, null, tint = Color.Red)
+                    Spacer(Modifier.width(13.dp))
+                    Text("Log Out", color = Color.Red, fontSize = 16.sp)
+                }
+            }
         }
     }
 }
