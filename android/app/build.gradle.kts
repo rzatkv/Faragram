@@ -10,8 +10,8 @@ android {
         applicationId = "com.faragram.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.0.3"
         // Own server: set at build time, never shown in signup UI.
         buildConfigField("String", "SERVER_URL", "\"${System.getenv("FARAGRAM_SERVER_URL") ?: "https://api.faragram.example"}\"")
     }
@@ -32,5 +32,6 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("com.google.android.gms:play-services-auth:21.3.0") // SMS Retriever auto-read
+    implementation("com.google.android.gms:play-services-auth:21.3.0")
+    implementation("dev.chrisbanes.haze:haze:1.3.1") // real backdrop blur glass // SMS Retriever auto-read
 }

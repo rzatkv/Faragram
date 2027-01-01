@@ -28,7 +28,10 @@ object Demo {
             1 -> {
                 arr.put(msg(1, 2, "Farnaz", "Hi Reza! Welcome to Faragram Demo", "21:30"))
                 arr.put(msg(2, 1, "Reza", "Hi! It looks like Telegram", "21:31"))
-                arr.put(msg(3, 2, "Farnaz", "Send me a message, I will reply automatically", "21:32"))
+                arr.put(msg(3, 2, "Farnaz", "Send me a message, I will reply automatically", "21:32")
+                    .put("pinned", true).put("reactions", JSONObject().put("❤️", 2)))
+                arr.put(msg(8, 2, "Farnaz", "Try **bold**, __italic__, `mono`, ||spoiler|| and ~~strike~~", "21:33"))
+                arr.put(msg(9, 1, "Reza", "Glass bars, spring nav and chat settings are in Settings", "21:34"))
             }
             2 -> arr.put(msg(4, 3, "Ali", "Secret chat demo, self-destruct timer works here", "21:20"))
             3 -> {
@@ -53,9 +56,10 @@ object Demo {
         val clean = path.substringBefore("?")
         return when {
             clean == "/chats" && method == "GET" -> JSONArray()
-                .put(chat(1, "direct", "Farnaz (Demo)", "Send me a message", 2, 2, true))
+                .put(chat(1, "direct", "Farnaz (Demo)", "Send me a message", 2, 2, true).put("pinned", true))
                 .put(chat(2, "secret", "Ali (Secret Demo)", "Self-destruct timer works", 0, 3, false))
-                .put(chat(3, "group", "Friends (Demo)", "Premium is free locally", 1, 4, true))
+                .put(chat(3, "group", "Friends (Demo)", "Premium is free locally", 1, 4, true).put("muted", true))
+                .put(chat(9, "saved", "Saved Messages", "Your cloud storage", 0, 1, true).put("pinned", true))
                 .put(chat(4, "direct", "Faragram Support (Demo)", "No server needed", 0, 6, true))
                 .toString()
             clean == "/contacts" && method == "GET" -> JSONArray()

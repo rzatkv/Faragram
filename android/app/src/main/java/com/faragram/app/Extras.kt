@@ -17,15 +17,15 @@ object Prefs {
     fun bool(c: Context, k: String, d: Boolean) =
         c.getSharedPreferences("faragram", Context.MODE_PRIVATE).getBoolean(k, d)
     fun setBool(c: Context, k: String, v: Boolean) =
-        c.getSharedPreferences("faragram", Context.MODE_PRIVATE).edit().putBoolean(k, v).apply()
+        c.getSharedPreferences("faragram", Context.MODE_PRIVATE).edit().putBoolean(k, v).apply(); UiState.version++
     fun int(c: Context, k: String, d: Int) =
         c.getSharedPreferences("faragram", Context.MODE_PRIVATE).getInt(k, d)
     fun setInt(c: Context, k: String, v: Int) =
-        c.getSharedPreferences("faragram", Context.MODE_PRIVATE).edit().putInt(k, v).apply()
+        c.getSharedPreferences("faragram", Context.MODE_PRIVATE).edit().putInt(k, v).apply(); UiState.version++
     fun str(c: Context, k: String, d: String) =
         c.getSharedPreferences("faragram", Context.MODE_PRIVATE).getString(k, d) ?: d
     fun setStr(c: Context, k: String, v: String) =
-        c.getSharedPreferences("faragram", Context.MODE_PRIVATE).edit().putString(k, v).apply()
+        c.getSharedPreferences("faragram", Context.MODE_PRIVATE).edit().putString(k, v).apply(); UiState.version++
 
     /** Seasonal snow: Dec 20 - Jan 7 by default, user toggle overrides. */
     fun snowEnabled(c: Context): Boolean {
