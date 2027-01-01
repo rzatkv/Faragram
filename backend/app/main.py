@@ -101,6 +101,9 @@ class Member(Base):
     chat_id = Column(Integer, ForeignKey("chats.id"), index=True)
     user_id = Column(Integer, ForeignKey("users.id"), index=True)
     role = Column(String(16), default="member")
+    muted = Column(Boolean, default=False)
+    pinned = Column(Boolean, default=False)
+    archived = Column(Boolean, default=False)
     last_read_message_id = Column(Integer, default=0)
     joined_at = Column(DateTime, default=now)
 
@@ -119,11 +122,28 @@ class Message(Base):
     expires_at = Column(DateTime, nullable=True)  # self-destruct
     scheduled_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=now, index=True)
+    pinned = Column(Boolean, default=False)
+    forwarded_from = Column(String(120), nullable=True)
+    kind = Column(String(16), default="text")  # text|poll
+    poll_options = Column(Text, nullable=True)  # JSON list
+
+class Reaction(Base):
+    __tablename__="reactions"; __table_args__=(UniqueConstraint("message_id","user_id"),)
+    id=Column(Integer,primary_key=True); message_id=Column(Integer,ForeignKey("messages.id"),index=True)
+    user_id=Column(Integer,ForeignKey("users.id"),index=True); emoji=Column(String(16))
+class PollVote(Base):
+    __tablename__="poll_votes"; __table_args__=(UniqueConstraint("message_id","user_id"),)
+    id=Column(Integer,primary_key=True); message_id=Column(Integer,ForeignKey("messages.id"),index=True)
+    user_id=Column(Integer,ForeignKey("users.id")); option_index=Column(Integer)
+class Block(Base):
+    __tablename__="blocks"; __table_args__=(UniqueConstraint("blocker_id","blocked_id"),)
+    id=Column(Integer,primary_key=True); blocker_id=Column(Integer,ForeignKey("users.id"),index=True)
+    blocked_id=Column(Integer,ForeignKey("users.id"))
 
 app = FastAPI(title="Faragram API", version="0.1.0")
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 _origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
-app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_methods=["GET", "POST", "PATCH", "DELETE"],
+app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
                    allow_headers=["Authorization", "Content-Type", "X-Admin-Token"])
 
 @app.middleware("http")
@@ -147,7 +167,17 @@ def rate_limit(key: str, limit: int, window: int = 3600):
     q.append(now_ts)
 
 @app.on_event("startup")
-def startup(): Base.metadata.create_all(engine)
+def startup():
+    Base.metadata.create_all(engine)
+    from sqlalchemy import inspect, text
+    insp=inspect(engine)
+    adds={"chat_members":[("muted","BOOLEAN DEFAULT 0"),("pinned","BOOLEAN DEFAULT 0"),("archived","BOOLEAN DEFAULT 0")],
+          "messages":[("pinned","BOOLEAN DEFAULT 0"),("forwarded_from","VARCHAR(120)"),("kind","VARCHAR(16) DEFAULT 'text'"),("poll_options","TEXT")]}
+    with engine.begin() as c:
+        for t,cols in adds.items():
+            have={x["name"] for x in insp.get_columns(t)} if insp.has_table(t) else set()
+            for n,typ in cols:
+                if n not in have: c.execute(text(f"ALTER TABLE {t} ADD COLUMN {n} {typ}"))
 
 def db():
     s = Session()
@@ -184,12 +214,21 @@ def user_json(u): return {"id": u.id, "phone": u.phone, "name": u.name, "first_n
                           "last_seen": u.last_seen.isoformat() if u.last_seen else None,
                           "public_key": u.public_key, "key_alg": u.key_alg}
 def msg_json(m, s):
+    import json as _j
     sender = s.get(User, m.sender_id)
+    reacts={}
+    for r in s.scalars(select(Reaction).where(Reaction.message_id==m.id)).all(): reacts[r.emoji]=reacts.get(r.emoji,0)+1
+    votes={}
+    for v in s.scalars(select(PollVote).where(PollVote.message_id==m.id)).all(): votes[str(v.option_index)]=votes.get(str(v.option_index),0)+1
     return {"id": m.id, "chat_id": m.chat_id, "sender_id": m.sender_id,
             "sender_name": sender.name if sender else "", "body": "" if m.deleted else m.body,
             "reply_to_id": m.reply_to_id, "deleted": bool(m.deleted),
             "encrypted": bool(m.encrypted), "nonce": m.nonce, "expires_at": m.expires_at.isoformat() if getattr(m,"expires_at",None) else None, "scheduled_at": m.scheduled_at.isoformat() if getattr(m,"scheduled_at",None) else None,
-            "created_at": m.created_at.isoformat() if m.created_at else None}
+            "created_at": m.created_at.isoformat() if m.created_at else None,
+            "edited": bool(m.edited_at), "pinned": bool(getattr(m,"pinned",False)),
+            "forwarded_from": getattr(m,"forwarded_from",None), "kind": getattr(m,"kind","text") or "text",
+            "poll_options": _j.loads(m.poll_options) if getattr(m,"poll_options",None) else None,
+            "poll_votes": votes, "reactions": reacts}
 
 class PhoneIn(BaseModel): phone: str; invite_code: str = ""  # invite ignored here, asked after OTP
 class VerifyIn(BaseModel): phone: str; code: str; name: str = ""; invite_code: str = ""
@@ -427,7 +466,10 @@ def chat_json(s, chat, me_id):
     title = chat.title or (others[0].name or others[0].phone if others else "گفتگو")
     return {"id": chat.id, "kind": chat.kind, "title": title,
             "members": [user_json(x) for x in others if x],
-            "last_message": msg_json(last, s) if last else None, "unread": unread}
+            "last_message": msg_json(last, s) if last else None, "unread": unread,
+            "muted": bool(getattr(mine,"muted",False)) if mine else False,
+            "pinned_chat": bool(getattr(mine,"pinned",False)) if mine else False,
+            "archived": bool(getattr(mine,"archived",False)) if mine else False}
 
 @app.post("/chats/direct")
 def direct(data: DirectIn, u: User = Depends(current_user), s=Depends(db)):
@@ -461,7 +503,7 @@ def chats(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
           u: User = Depends(current_user), s=Depends(db)):
     ids = [m.chat_id for m in s.scalars(select(Member).where(Member.user_id == u.id)).all()]
     out = [chat_json(s, s.get(Chat, cid), u.id) for cid in ids]
-    out.sort(key=lambda c: (c["last_message"] or {}).get("id", 0), reverse=True)
+    out.sort(key=lambda c: (c.get("pinned_chat",False),(c["last_message"] or {}).get("id", 0)), reverse=True)
     return out[offset:offset + limit]
 
 @app.get("/chats/{chat_id}/messages")
@@ -501,6 +543,10 @@ async def send_message(chat_id: int, data: MessageIn, u: User = Depends(current_
         except Exception: raise HTTPException(422, "invalid_ciphertext")
         if len(ct) < 17 or len(nonce_raw) != 12: raise HTTPException(422, "invalid_ciphertext")
     chat = s.get(Chat, chat_id)
+    if chat and chat.kind in ("direct","secret"):
+        others=[x.user_id for x in s.scalars(select(Member).where(Member.chat_id==chat_id,Member.user_id!=u.id)).all()]
+        if others and s.scalar(select(Block.id).where(Block.blocker_id==others[0],Block.blocked_id==u.id)):
+            raise HTTPException(403,"blocked")
     if chat and chat.kind == "secret" and not data.encrypted:
         raise HTTPException(422, "secret_chat_requires_e2ee")
     m = Message(chat_id=chat_id, sender_id=u.id, body=data.body.strip(),
@@ -547,6 +593,99 @@ async def ws(websocket: WebSocket, token: str = ""):
         if u: u.is_online = False; u.last_seen = now(); s.commit()
         s.close()
 
+
+
+class EditIn(BaseModel): body: str = Field(max_length=65536)
+class ReactIn(BaseModel): emoji: str = Field(max_length=16)
+class ForwardIn(BaseModel): to_chat_id: int
+class PollIn(BaseModel): question: str; options: list[str]
+class VoteIn(BaseModel): option_index: int
+class ChatStateIn(BaseModel): muted: bool|None=None; pinned: bool|None=None; archived: bool|None=None
+
+def _msg(s,chat_id,mid,uid):
+    require_member(s,chat_id,uid); m=s.get(Message,mid)
+    if not m or m.chat_id!=chat_id: raise HTTPException(404,"message_not_found")
+    return m
+@app.patch("/chats/{chat_id}/messages/{mid}")
+async def edit_msg(chat_id:int,mid:int,data:EditIn,u:User=Depends(current_user),s=Depends(db)):
+    m=_msg(s,chat_id,mid,u.id)
+    if m.sender_id!=u.id: raise HTTPException(403,"not_own_message")
+    if m.encrypted: raise HTTPException(422,"encrypted_edit_unsupported")
+    m.body=data.body.strip(); m.edited_at=now(); s.commit()
+    await hub.send([x.user_id for x in s.scalars(select(Member).where(Member.chat_id==chat_id)).all()],{"type":"message_edited","message":msg_json(m,s)})
+    return msg_json(m,s)
+@app.delete("/chats/{chat_id}/messages/{mid}")
+async def delete_msg(chat_id:int,mid:int,u:User=Depends(current_user),s=Depends(db)):
+    m=_msg(s,chat_id,mid,u.id)
+    if m.sender_id!=u.id: raise HTTPException(403,"not_own_message")
+    m.body=""; m.deleted=True; s.commit()
+    await hub.send([x.user_id for x in s.scalars(select(Member).where(Member.chat_id==chat_id)).all()],{"type":"message_deleted","chat_id":chat_id,"message_id":mid})
+    return {"ok":True}
+@app.post("/chats/{chat_id}/messages/{mid}/reactions")
+def react(chat_id:int,mid:int,data:ReactIn,u:User=Depends(current_user),s=Depends(db)):
+    m=_msg(s,chat_id,mid,u.id)
+    r=s.scalar(select(Reaction).where(Reaction.message_id==mid,Reaction.user_id==u.id))
+    if r and r.emoji==data.emoji: s.delete(r)
+    elif r: r.emoji=data.emoji
+    else: s.add(Reaction(message_id=mid,user_id=u.id,emoji=data.emoji))
+    s.commit(); return msg_json(m,s)
+@app.post("/chats/{chat_id}/messages/{mid}/pin")
+def pin_msg(chat_id:int,mid:int,u:User=Depends(current_user),s=Depends(db)):
+    m=_msg(s,chat_id,mid,u.id); m.pinned=not bool(m.pinned); s.commit(); return msg_json(m,s)
+@app.post("/chats/{chat_id}/messages/{mid}/forward")
+async def forward(chat_id:int,mid:int,data:ForwardIn,u:User=Depends(current_user),s=Depends(db)):
+    m=_msg(s,chat_id,mid,u.id); require_member(s,data.to_chat_id,u.id)
+    if m.encrypted: raise HTTPException(422,"encrypted_forward_unsupported")
+    src=s.get(User,m.sender_id)
+    n=Message(chat_id=data.to_chat_id,sender_id=u.id,body=m.body,forwarded_from=(src.name if src else ""))
+    s.add(n); s.commit()
+    await hub.send([x.user_id for x in s.scalars(select(Member).where(Member.chat_id==data.to_chat_id)).all()],{"type":"message","message":msg_json(n,s)})
+    return msg_json(n,s)
+@app.get("/chats/{chat_id}/search")
+def search_msgs(chat_id:int,q:str,u:User=Depends(current_user),s=Depends(db)):
+    require_member(s,chat_id,u.id)
+    rows=s.scalars(select(Message).where(Message.chat_id==chat_id,Message.deleted==False,Message.encrypted==False,Message.body.ilike(f"%{q}%")).order_by(Message.id.desc()).limit(50)).all()
+    return [msg_json(m,s) for m in rows]
+@app.post("/chats/{chat_id}/polls")
+async def poll(chat_id:int,data:PollIn,u:User=Depends(current_user),s=Depends(db)):
+    import json as _j; require_member(s,chat_id,u.id)
+    opts=[o.strip()[:100] for o in data.options if o.strip()][:10]
+    if len(opts)<2: raise HTTPException(422,"poll_needs_2_options")
+    m=Message(chat_id=chat_id,sender_id=u.id,body=data.question.strip()[:500],kind="poll",poll_options=_j.dumps(opts))
+    s.add(m); s.commit()
+    await hub.send([x.user_id for x in s.scalars(select(Member).where(Member.chat_id==chat_id)).all()],{"type":"message","message":msg_json(m,s)})
+    return msg_json(m,s)
+@app.post("/chats/{chat_id}/messages/{mid}/vote")
+def vote(chat_id:int,mid:int,data:VoteIn,u:User=Depends(current_user),s=Depends(db)):
+    m=_msg(s,chat_id,mid,u.id)
+    v=s.scalar(select(PollVote).where(PollVote.message_id==mid,PollVote.user_id==u.id))
+    if v: v.option_index=data.option_index
+    else: s.add(PollVote(message_id=mid,user_id=u.id,option_index=data.option_index))
+    s.commit(); return msg_json(m,s)
+@app.patch("/chats/{chat_id}/state")
+def chat_state(chat_id:int,data:ChatStateIn,u:User=Depends(current_user),s=Depends(db)):
+    m=require_member(s,chat_id,u.id)
+    for k in ("muted","pinned","archived"):
+        v=getattr(data,k)
+        if v is not None: setattr(m,k,v)
+    s.commit(); return {"ok":True,"muted":bool(m.muted),"pinned":bool(m.pinned),"archived":bool(m.archived)}
+@app.post("/users/{user_id}/block")
+def block(user_id:int,u:User=Depends(current_user),s=Depends(db)):
+    if not s.scalar(select(Block.id).where(Block.blocker_id==u.id,Block.blocked_id==user_id)):
+        s.add(Block(blocker_id=u.id,blocked_id=user_id)); s.commit()
+    return {"ok":True}
+@app.delete("/users/{user_id}/block")
+def unblock(user_id:int,u:User=Depends(current_user),s=Depends(db)):
+    b=s.scalar(select(Block).where(Block.blocker_id==u.id,Block.blocked_id==user_id))
+    if b: s.delete(b); s.commit()
+    return {"ok":True}
+@app.post("/chats/saved")
+def saved(u:User=Depends(current_user),s=Depends(db)):
+    for m in s.scalars(select(Member).where(Member.user_id==u.id)).all():
+        c=s.get(Chat,m.chat_id)
+        if c and c.kind=="saved": return chat_json(s,c,u.id)
+    c=Chat(kind="saved",title="Saved Messages",created_by=u.id); s.add(c); s.flush()
+    s.add(Member(chat_id=c.id,user_id=u.id,role="admin")); s.commit(); return chat_json(s,c,u.id)
 
 # ---------- Admin panel ----------
 @app.get("/admin", response_class=HTMLResponse)

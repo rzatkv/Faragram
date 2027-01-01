@@ -20,6 +20,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -105,7 +107,10 @@ data class User(val id: Int, val phone: String, val name: String, val username: 
 data class ChatItem(val id: Int, val kind: String, val title: String, val last: String, val unread: Int,
                     val lastTime: String = "", val peerId: Int = 0, val peerKey: String? = null,
                     val peerOnline: Boolean = false)
-data class Msg(val id: Int, val senderId: Int, val senderName: String, val body: String, val time: String, val encrypted: Boolean = false)
+data class Msg(val id: Int, val senderId: Int, val senderName: String, val body: String, val time: String, val encrypted: Boolean = false,
+    val reactions: String = "", val pinned: Boolean = false, val edited: Boolean = false,
+    val forwardedFrom: String = "", val kind: String = "text", val pollOptions: List<String> = emptyList(),
+    val pollVotes: Map<Int,Int> = emptyMap(), val replyTo: Int? = null)
 data class ContactItem(val id: Int, val phone: String, val name: String, val user: User?)
 
 object Api {
@@ -405,8 +410,25 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
         if (!Demo.enabled) Api.ws { scope.launch { try { loadChats() } catch (_: Exception) {} } }
     }
     if (openChat != null) {
+        val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 840
         AnimatedScreen(openChat!!.id) {
-            ChatScreen(me, openChat!!) { openChat = null; scope.launch { try { loadChats() } catch (_: Exception) {} } }
+            if (wide) Row(Modifier.fillMaxSize()) {
+                // Tablet / foldable / landscape two-pane: list + conversation
+                Column(Modifier.width(360.dp).fillMaxHeight()) {
+                    Text("Faragram", fontWeight = FontWeight.Bold, color = AccentText, fontSize = 20.sp,
+                        modifier = Modifier.padding(16.dp))
+                    LazyColumn { items(chats, key = { it.id }) { c ->
+                        Row(Modifier.fillMaxWidth().pressScale { openChat = c }.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(c.title, 44, c.peerOnline); Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) { Text(c.title, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(c.last, color = SecondaryText, fontSize = 13.sp, maxLines = 1) }
+                            if (c.unread > 0) Badge(containerColor = UnreadGreen) { Text(c.unread.toString(), color = Color.White) }
+                        } } }
+                }
+                VerticalDivider()
+                Box(Modifier.weight(1f)) { ChatScreen(me, openChat!!) { openChat = null } }
+            } else ChatScreen(me, openChat!!) { openChat = null; scope.launch { try { loadChats() } catch (_: Exception) {} } }
         }
         return
     }
@@ -735,7 +757,7 @@ fun FormattedText(text: String, fontSize: Int, color: Color) {
         modifier = Modifier.clickable { spoilerShown = !spoilerShown })
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
     var msgs by remember { mutableStateOf<List<Msg>>(emptyList()) }
@@ -743,6 +765,11 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
     var destruct by remember { mutableIntStateOf(if (chat.kind == "secret") 60 else 0) }
     var schedule by remember { mutableIntStateOf(0) }
     var typing by remember { mutableStateOf(false) }
+    var menuFor by remember { mutableStateOf<Msg?>(null) }
+    var replyTo by remember { mutableStateOf<Msg?>(null) }
+    var editing by remember { mutableStateOf<Msg?>(null) }
+    var searchQ by remember { mutableStateOf("") }
+    var showSearch by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val ctx = LocalContext.current
@@ -755,8 +782,14 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                 E2ee.decrypt(ctx, chat.peerKey, chat.id, o.optString("body"), o.optString("nonce"))
                     ?: "\uD83D\uDD12 Encrypted message"
             else o.optString("body")
+            val ro=o.optJSONObject("reactions"); val reacts=if(ro==null)"" else ro.keys().asSequence().joinToString(" "){k->"$k ${ro.optInt(k)}"}
+            val po=o.optJSONArray("poll_options"); val vo=o.optJSONObject("poll_votes")
             Msg(o.optInt("id"), o.optInt("sender_id"), o.optString("sender_name"),
-                body, o.optString("created_at").substringAfter("T").take(5), enc)
+                body, o.optString("created_at").substringAfter("T").take(5), enc, reacts,
+                o.optBoolean("pinned"), o.optBoolean("edited"), o.optString("forwarded_from"),
+                o.optString("kind","text"), if(po==null)emptyList() else List(po.length()){po.optString(it)},
+                if(vo==null)emptyMap() else vo.keys().asSequence().associate{it.toInt() to vo.optInt(it)},
+                if(o.isNull("reply_to_id"))null else o.optInt("reply_to_id"))
         }
         Api.call("POST", "/chats/${chat.id}/read")
         if (msgs.isNotEmpty()) listState.animateScrollToItem(msgs.size - 1)
@@ -797,14 +830,25 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                 } },
                 navigationIcon = { IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color(0xFF1A1D21)) } },
+                actions = { IconButton(onClick={showSearch=!showSearch}){Icon(Icons.Default.Search,null)}
+                    IconButton(onClick={ scope.launch{ try{Api.call("PATCH","/chats/${chat.id}/state",JSONObject().put("muted",true))}catch(_:Exception){} } }){Icon(Icons.Default.NotificationsOff,null)} },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = GlassLight, titleContentColor = Color(0xFF1A1D21)))
         },
         bottomBar = {
             Column {
+            if (showSearch) TextField(searchQ,{searchQ=it},placeholder={Text("Search in chat")},modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp),singleLine=true)
+            replyTo?.let{ r-> Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("Reply: ${r.body.take(60)}",Modifier.weight(1f),fontSize=13.sp,color=AccentText)
+                IconButton(onClick={replyTo=null}){Icon(Icons.Default.Close,null)} } }
+            editing?.let{ Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("Editing message",Modifier.weight(1f),fontSize=13.sp,color=AccentText)
+                IconButton(onClick={editing=null;input=""}){Icon(Icons.Default.Close,null)} } }
             Row(Modifier.padding(horizontal = 12.dp)) {
                 FilterChip(destruct > 0, {
                     destruct = when (destruct) { 0 -> 5; 5 -> 60; 60 -> 3600; 3600 -> 86400; else -> 0 }
                 }, label = { Text(if (destruct == 0) "Self-destruct: off" else "Self-destruct: ${destruct}s") })
+                Spacer(Modifier.width(8.dp))
+                FilterChip(false,{ scope.launch{ try{Api.call("POST","/chats/${chat.id}/polls",JSONObject().put("question","Poll").put("options",JSONArray().put("Yes").put("No")));load()}catch(_:Exception){} } },label={Text("Poll")})
                 Spacer(Modifier.width(8.dp))
                 FilterChip(schedule > 0, { schedule = if (schedule == 0) 3600 else 0 },
                     label = { Text(if (schedule == 0) "Schedule" else "In 1h") })
@@ -825,10 +869,12 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                     input = ""
                     scope.launch {
                         try {
+                            if (editing != null) { Api.call("PATCH","/chats/${chat.id}/messages/${editing!!.id}",JSONObject().put("body",body)); editing=null; load(); return@launch }
                             val payload = if ((chat.kind == "direct" || chat.kind == "secret") && chat.peerKey != null) {
                                 val (ct, nonce) = E2ee.encrypt(ctx, chat.peerKey, chat.id, body)
                                 JSONObject().put("body", ct).put("encrypted", true).put("nonce", nonce)
                             } else JSONObject().put("body", body)
+                            replyTo?.let{ payload.put("reply_to_id",it.id) }; replyTo=null
                             if (destruct > 0) payload.put("destruct_seconds", destruct)
                             if (schedule > 0) payload.put("schedule_seconds", schedule)
                             try {
@@ -852,27 +898,41 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) { ChatWallpaper()
         if (Prefs.snowEnabled(ctx)) SnowOverlay()
+        Column {
+        msgs.firstOrNull{it.pinned}?.let{ pm-> Row(Modifier.fillMaxWidth().background(GlassLight).padding(horizontal=14.dp,vertical=6.dp)){
+            Icon(Icons.Default.PushPin,null,tint=AccentText,modifier=Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+            Text("Pinned: ${pm.body.take(80)}",fontSize=13.sp) } }
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()
             .padding(horizontal = 10.dp, vertical = 8.dp)) {
-            items(msgs, key = { it.id }) { m ->
+            items(msgs.filter{searchQ.isBlank()||it.body.contains(searchQ,true)}, key = { it.id }) { m ->
                 val mine = m.senderId == me.id
                 Row(Modifier.animateItem().messageEnter(mine, m.id).fillMaxWidth().padding(vertical = 3.dp),
                     horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
                     val dark = isSystemInDarkTheme()
-                    Column(Modifier.widthIn(max = 300.dp)
+                    Column(Modifier.widthIn(max = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp>=840) 560.dp else 320.dp)
                         .shadow(1.dp, if (mine) RoundedCornerShape(17.dp, 17.dp, 6.dp, 17.dp)
                               else RoundedCornerShape(17.dp, 17.dp, 17.dp, 6.dp))
                         .clip(if (mine) RoundedCornerShape(17.dp, 17.dp, 6.dp, 17.dp)
                               else RoundedCornerShape(17.dp, 17.dp, 17.dp, 6.dp))
+                        .combinedClickable(onClick={},onLongClick={menuFor=m})
                         .background(if (mine) (if (dark) BubbleMeDark else BubbleMe)
                                     else (if (dark) BubbleInDark else Color.White))
                         .padding(horizontal = 11.dp, vertical = 7.dp)) {
                         if (!mine && chat.kind == "group")
                             Text(m.senderName, color = Blue, fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold)
+                        if(m.forwardedFrom.isNotEmpty()) Text("Forwarded from ${m.forwardedFrom}",color=AccentText,fontSize=12.sp)
+                        if(m.replyTo!=null) Text("↩ Reply",color=AccentText,fontSize=12.sp)
                         FormattedText(m.body, Prefs.int(ctx, "text_size", 16),
                             if (isSystemInDarkTheme()) Color(0xFFE9EEF4) else Color(0xFF1A1D21))
+                        if(m.kind=="poll") m.pollOptions.forEachIndexed{idx,opt->
+                            val total=m.pollVotes.values.sum().coerceAtLeast(1)
+                            OutlinedButton(onClick={scope.launch{try{Api.call("POST","/chats/${chat.id}/messages/${m.id}/vote",JSONObject().put("option_index",idx));load()}catch(_:Exception){}}},
+                                modifier=Modifier.fillMaxWidth()){Text("$opt · ${m.pollVotes[idx]?:0} (${(m.pollVotes[idx]?:0)*100/total}%)")} }
+                        if(m.reactions.isNotEmpty()) Text(m.reactions,fontSize=14.sp)
                         Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                            if(m.edited) Text("edited ",color=SecondaryText,fontSize=11.sp)
+                            if(m.pinned) Icon(Icons.Default.PushPin,null,tint=AccentText,modifier=Modifier.size(11.dp))
                             if (m.encrypted) Icon(Icons.Default.Lock, null, tint = Color.Gray,
                                 modifier = Modifier.size(11.dp))
                             Text(m.time, color = if (mine) TickBlue else SecondaryText, fontSize = 11.sp)
@@ -890,5 +950,19 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
             }
         }
         }
+        }
+    }
+    menuFor?.let{ m->
+        AlertDialog(onDismissRequest={menuFor=null},title={Text("Message")},text={Column{
+            listOf("❤️","👍","😂","🔥").chunked(4).forEach{row->Row{row.forEach{e->
+                TextButton(onClick={menuFor=null;scope.launch{try{Api.call("POST","/chats/${chat.id}/messages/${m.id}/reactions",JSONObject().put("emoji",e));load()}catch(_:Exception){}}}){Text(e,fontSize=22.sp)}}}}
+            TextButton(onClick={replyTo=m;menuFor=null}){Text("Reply")}
+            TextButton(onClick={menuFor=null;scope.launch{try{Api.call("POST","/chats/${chat.id}/messages/${m.id}/pin");load()}catch(_:Exception){}}}){Text(if(m.pinned)"Unpin" else "Pin")}
+            TextButton(onClick={menuFor=null;scope.launch{try{val sv=JSONObject(Api.call("POST","/chats/saved"));Api.call("POST","/chats/${chat.id}/messages/${m.id}/forward",JSONObject().put("to_chat_id",sv.optInt("id")))}catch(_:Exception){}}}){Text("Forward to Saved Messages")}
+            if(m.senderId==me.id && !m.encrypted){
+                TextButton(onClick={editing=m;input=m.body;menuFor=null}){Text("Edit")}
+                TextButton(onClick={menuFor=null;scope.launch{try{Api.call("DELETE","/chats/${chat.id}/messages/${m.id}");load()}catch(_:Exception){}}}){Text("Delete",color=Color.Red)}
+            }
+        }},confirmButton={TextButton(onClick={menuFor=null}){Text("Close")}})
     }
 }

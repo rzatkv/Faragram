@@ -133,3 +133,23 @@ def test_secret_self_destruct_scheduled():
         assert len(c.get(f"/chats/{chat['id']}/messages",headers=h2).json())==1  # scheduled hidden
         time.sleep(1.2)
         assert c.get(f"/chats/{chat['id']}/messages",headers=h2).json()==[]  # destructed
+
+def test_telegram_chat_features():
+    with TestClient(app) as c:
+        make_invite(c, code='FEAT1', max_uses=2)
+        t1,u1=login(c,'09120000041','A','FEAT1'); t2,u2=login(c,'09120000042','B','FEAT1')
+        h1={'Authorization':f'Bearer {t1}'}; h2={'Authorization':f'Bearer {t2}'}
+        chat=c.post('/chats/direct',json={'user_id':u2['id']},headers=h1).json()
+        m=c.post(f"/chats/{chat['id']}/messages",json={'body':'hello faragram'},headers=h1).json()
+        assert c.patch(f"/chats/{chat['id']}/messages/{m['id']}",json={'body':'hello edited'},headers=h1).json()['edited']
+        assert c.post(f"/chats/{chat['id']}/messages/{m['id']}/reactions",json={'emoji':'❤️'},headers=h2).json()['reactions']['❤️']==1
+        assert c.post(f"/chats/{chat['id']}/messages/{m['id']}/pin",headers=h1).json()['pinned']
+        assert len(c.get(f"/chats/{chat['id']}/search?q=edited",headers=h1).json())==1
+        saved=c.post('/chats/saved',headers=h1).json(); assert saved['kind']=='saved'
+        assert c.post(f"/chats/{chat['id']}/messages/{m['id']}/forward",json={'to_chat_id':saved['id']},headers=h1).json()['forwarded_from']=='A'
+        poll=c.post(f"/chats/{chat['id']}/polls",json={'question':'Ok?','options':['Yes','No']},headers=h1).json()
+        assert c.post(f"/chats/{chat['id']}/messages/{poll['id']}/vote",json={'option_index':0},headers=h2).json()['poll_votes']['0']==1
+        assert c.patch(f"/chats/{chat['id']}/state",json={'muted':True,'pinned':True},headers=h1).json()['muted']
+        assert c.post(f"/users/{u1['id']}/block",headers=h2).status_code==200
+        assert c.post(f"/chats/{chat['id']}/messages",json={'body':'x'},headers=h1).status_code==403
+        assert c.delete(f"/chats/{chat['id']}/messages/{m['id']}",headers=h1).status_code==200
