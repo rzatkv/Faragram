@@ -5,6 +5,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,7 +24,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -36,11 +41,54 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-val Blue = Color(0xFF229ED9)
-val BubbleMe = Color(0xFFEFFDDE)
-val ChatBg = Color(0xFFD9E2D0)
-val TickBlue = Color(0xFF53BDEB)
+// Telegram-pattern metrics (measured public references, no copied assets): accent #229AF0,
+// outgoing #EFFFDE, incoming white, wallpaper green #90BB8A, ticks #5DB050, bubble radius 17dp,
+// floating bottom nav 55dp, search 40dp #F4F4F5, conversation capsules 45dp translucent.
+val Blue = Color(0xFF229AF0)
+val AccentText = Color(0xFF168BDB)
+val BubbleMe = Color(0xFFEFFFDE)
+val BubbleMeDark = Color(0xFF2B5278)
+val BubbleInDark = Color(0xFF232E3B)
+val ChatBg = Color(0xFF90BB8A)
+val TickBlue = Color(0xFF5DB050)
 val UnreadGreen = Color(0xFF0ACF83)
+val SecondaryText = Color(0xFF75787A)
+val SearchFill = Color(0xFFF4F4F5)
+val SelectedPill = Color(0xFFE9F3F9)
+val FolderPill = Color(0xFFE6F1F9)
+val DarkPage = Color(0xFF1D2733)
+val DarkRecessed = Color(0xFF151E27)
+val GlassLight = Color.White.copy(alpha = 0.86f)
+val GlassDark = Color(0xFF232E3B).copy(alpha = 0.88f)
+
+@Composable fun GlassSurface(modifier: Modifier = Modifier, shape: RoundedCornerShape = RoundedCornerShape(999.dp),
+    content: @Composable BoxScope.() -> Unit) {
+    val dark = isSystemInDarkTheme()
+    Box(modifier.shadow(10.dp, shape).clip(shape)
+        .background(if (dark) GlassDark else GlassLight)
+        .border(1.dp, Color.White.copy(alpha = if (dark) 0.14f else 0.65f), shape), content = content)
+}
+
+@Composable fun ChatWallpaper() {
+    val dark = isSystemInDarkTheme()
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+        if (dark) listOf(Color(0xFF0E1621), Color(0xFF17212B), Color(0xFF1D2733))
+        else listOf(Color(0xFFB7D8A8), Color(0xFF90BB8A), Color(0xFF7FB069))))) {
+        Canvas(Modifier.fillMaxSize()) {
+            val step = 72f
+            var y = 24f; var row = 0
+            while (y < size.height) {
+                var x = if (row % 2 == 0) 28f else 64f
+                while (x < size.width) {
+                    drawCircle(Color.White.copy(alpha = if (dark) 0.05f else 0.13f), 7f, androidx.compose.ui.geometry.Offset(x, y))
+                    drawCircle(Color.White.copy(alpha = if (dark) 0.04f else 0.10f), 3f, androidx.compose.ui.geometry.Offset(x + 18f, y + 14f))
+                    x += step
+                }
+                y += step; row++
+            }
+        }
+    }
+}
 
 data class User(val id: Int, val phone: String, val name: String, val username: String?)
 data class ChatItem(val id: Int, val kind: String, val title: String, val last: String, val unread: Int,
@@ -87,7 +135,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                MaterialTheme(colorScheme = lightColorScheme(primary = Blue)) { App() }
+                MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme(primary = Blue, background = DarkPage, surface = DarkPage) else lightColorScheme(primary = Blue, background = Color.White, surface = Color.White)) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { App() } }
             }
         }
     }
@@ -95,9 +143,13 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun Avatar(name: String, size: Int = 52, online: Boolean = false) {
-    val colors = listOf(0xFFE17076, 0xFF7BC862, 0xFF65AADD, 0xFFA695E7, 0xFFEE7AAE, 0xFF6EC9CB)
+    val gradients = listOf(
+        listOf(Color(0xFFFF885E), Color(0xFFFF516A)), listOf(Color(0xFFFFCD6A), Color(0xFFFFA85C)),
+        listOf(Color(0xFF82B1FF), Color(0xFF665FFF)), listOf(Color(0xFFA0DE7E), Color(0xFF54CB68)),
+        listOf(Color(0xFF53EDD6), Color(0xFF28C9B7)), listOf(Color(0xFF72D5FD), Color(0xFF2A9EF1)),
+        listOf(Color(0xFFE0A2F3), Color(0xFFD669ED)))
     Box(Modifier.size(size.dp).clip(CircleShape)
-        .background(Color(colors[(name.hashCode().mod(colors.size))].toLong())),
+        .background(Brush.verticalGradient(gradients[name.hashCode().mod(gradients.size)])),
         contentAlignment = Alignment.Center) {
         Text(name.trim().firstOrNull()?.toString() ?: "?", color = Color.White,
             fontSize = (size / 2.4).sp, fontWeight = FontWeight.Bold)
@@ -253,42 +305,68 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
     }
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("Faragram", fontWeight = FontWeight.Bold) },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Blue, titleContentColor = Color.White),
+            TopAppBar(title = { Text("Faragram", fontWeight = FontWeight.Bold, color = AccentText, fontSize = 20.sp) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 actions = {
-                    IconButton(onClick = { showGroup = true }) { Icon(Icons.Default.GroupAdd, null, tint = Color.White) }
-                    IconButton(onClick = { showAdd = true }) { Icon(Icons.Default.PersonAdd, null, tint = Color.White) }
+                    IconButton(onClick = { showGroup = true }) { Icon(Icons.Default.GroupAdd, null, tint = AccentText) }
+                    IconButton(onClick = { showAdd = true }) { Icon(Icons.Default.PersonAdd, null, tint = AccentText) }
                 })
         },
         floatingActionButton = {
-            if (tab == 0) FloatingActionButton(onClick = { tab = 1 }, containerColor = Blue,
+            if (tab == 0) FloatingActionButton(onClick = { tab = 1 }, containerColor = Blue, modifier = Modifier.size(56.dp).padding(bottom = 64.dp),
                 shape = CircleShape) { Icon(Icons.Default.Edit, "New message", tint = Color.White) }
         },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.Chat, null) },
-                    label = { Text("Chats") })
-                NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.Default.Contacts, null) },
-                    label = { Text("Contacts") })
-                NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Default.Settings, null) },
-                    label = { Text("Settings") })
+            GlassSurface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp).height(55.dp)) {
+                Row(Modifier.fillMaxSize().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf(Triple(0, Icons.Default.Chat, "Chats"), Triple(1, Icons.Default.Contacts, "Contacts"),
+                        Triple(2, Icons.Default.Settings, "Settings")).forEach { (i, icon, label) ->
+                        val sel = tab == i
+                        Row(Modifier.weight(1f).height(43.dp).clip(RoundedCornerShape(999.dp))
+                            .background(if (sel) SelectedPill else Color.Transparent)
+                            .clickable { tab = i }, horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(icon, label, tint = if (sel) AccentText else SecondaryText, modifier = Modifier.size(21.dp))
+                            if (sel) { Spacer(Modifier.width(5.dp)); Text(label, color = AccentText, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                        }
+                    }
+                }
             }
         }
     ) { pad ->
         Box(Modifier.padding(pad)) {
             when (tab) {
                 0 -> Column {
-                        OutlinedTextField(query, { query = it },
-                            placeholder = { Text("Search") },
-                            leadingIcon = { Icon(Icons.Default.Search, null) },
-                            singleLine = true, shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp))
-                        val visible = chats.filter { query.isBlank() ||
-                            it.title.contains(query, true) || it.last.contains(query, true) }
+                        var folder by remember { mutableStateOf("All") }
+                        TextField(query, { query = it },
+                            placeholder = { Text("Search", color = SecondaryText) },
+                            leadingIcon = { Icon(Icons.Default.Search, null, tint = SecondaryText) },
+                            singleLine = true, shape = RoundedCornerShape(999.dp),
+                            colors = TextFieldDefaults.colors(focusedContainerColor = SearchFill,
+                                unfocusedContainerColor = SearchFill, focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp, vertical = 4.dp))
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.surface)
+                            .padding(3.dp)) {
+                            listOf("All", "Personal", "Groups").forEach { f ->
+                                Box(Modifier.height(28.dp).clip(RoundedCornerShape(999.dp))
+                                    .background(if (folder == f) FolderPill else Color.Transparent)
+                                    .clickable { folder = f }.padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.Center) {
+                                    Text(f, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                                        color = if (folder == f) Color(0xFF298ACF) else SecondaryText)
+                                }
+                            }
+                        }
+                        val visible = chats.filter { (folder == "All" ||
+                            (folder == "Groups" && it.kind == "group") ||
+                            (folder == "Personal" && it.kind != "group")) &&
+                            (query.isBlank() || it.title.contains(query, true) || it.last.contains(query, true)) }
                         if (visible.isEmpty()) Empty("No chats yet. Start from Contacts.")
                         else LazyColumn {
                         items(visible) { c ->
-                            Row(Modifier.fillMaxWidth().clickable { openChat = c }.padding(14.dp),
+                            Row(Modifier.fillMaxWidth().clickable { openChat = c }.padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Avatar(c.title, online = c.peerOnline)
                                 Spacer(Modifier.width(12.dp))
@@ -302,7 +380,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                                                 tint = Blue, modifier = Modifier.size(14.dp))
                                         }
                                     }
-                                    Text(c.last, color = Color.Gray, maxLines = 1)
+                                    Text(c.last, color = SecondaryText, fontSize = 14.sp, maxLines = 1)
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     if (c.lastTime.isNotEmpty()) Text(c.lastTime,
@@ -460,18 +538,24 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                                 chat.peerOnline -> "online"
                                 chat.peerKey != null -> "end-to-end encrypted"
                                 else -> "last seen recently"
-                            }, fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f))
+                            }, fontSize = 12.sp, color = if (chat.peerOnline) AccentText else SecondaryText)
                     }
                 } },
                 navigationIcon = { IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White) } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Blue, titleContentColor = Color.White))
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color(0xFF1A1D21)) } },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = GlassLight, titleContentColor = Color(0xFF1A1D21)))
         },
         bottomBar = {
-            Row(Modifier.fillMaxWidth().background(Color.White).padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(input, { input = it }, placeholder = { Text("Message") },
-                    modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp), maxLines = 4)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Bottom) {
+                GlassSurface(Modifier.weight(1f), RoundedCornerShape(24.dp)) {
+                TextField(input, { input = it }, placeholder = { Text("Message", color = SecondaryText) },
+                    leadingIcon = { Icon(Icons.Default.EmojiEmotions, null, tint = SecondaryText) },
+                    colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent),
+                    modifier = Modifier.fillMaxWidth(), maxLines = 4)
+                }
                 Spacer(Modifier.width(8.dp))
                 FloatingActionButton(onClick = {
                     val body = input.trim(); if (body.isEmpty()) return@FloatingActionButton
@@ -492,31 +576,37 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
             }
         }
     ) { pad ->
-        LazyColumn(state = listState, modifier = Modifier.padding(pad).fillMaxSize().background(ChatBg)
+        Box(Modifier.padding(pad).fillMaxSize()) { ChatWallpaper()
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()
             .padding(horizontal = 10.dp, vertical = 8.dp)) {
             items(msgs) { m ->
                 val mine = m.senderId == me.id
                 Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
                     horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
-                    Column(Modifier.widthIn(max = 290.dp)
-                        .clip(if (mine) RoundedCornerShape(14.dp, 14.dp, 4.dp, 14.dp)
-                              else RoundedCornerShape(14.dp, 14.dp, 14.dp, 4.dp))
-                        .background(if (mine) BubbleMe else Color.White)
-                        .padding(horizontal = 10.dp, vertical = 7.dp)) {
+                    val dark = isSystemInDarkTheme()
+                    Column(Modifier.widthIn(max = 300.dp)
+                        .shadow(1.dp, if (mine) RoundedCornerShape(17.dp, 17.dp, 6.dp, 17.dp)
+                              else RoundedCornerShape(17.dp, 17.dp, 17.dp, 6.dp))
+                        .clip(if (mine) RoundedCornerShape(17.dp, 17.dp, 6.dp, 17.dp)
+                              else RoundedCornerShape(17.dp, 17.dp, 17.dp, 6.dp))
+                        .background(if (mine) (if (dark) BubbleMeDark else BubbleMe)
+                                    else (if (dark) BubbleInDark else Color.White))
+                        .padding(horizontal = 11.dp, vertical = 7.dp)) {
                         if (!mine && chat.kind == "group")
                             Text(m.senderName, color = Blue, fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold)
-                        Text(m.body, fontSize = 16.sp)
+                        Text(m.body, fontSize = 16.sp, lineHeight = 20.sp, color = if (isSystemInDarkTheme()) Color(0xFFE9EEF4) else Color(0xFF1A1D21))
                         Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                             if (m.encrypted) Icon(Icons.Default.Lock, null, tint = Color.Gray,
                                 modifier = Modifier.size(11.dp))
-                            Text(m.time, color = Color.Gray, fontSize = 11.sp)
+                            Text(m.time, color = if (mine) TickBlue else SecondaryText, fontSize = 11.sp)
                             if (mine) Text(" \u2713\u2713", color = TickBlue, fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
+        }
         }
     }
 }
