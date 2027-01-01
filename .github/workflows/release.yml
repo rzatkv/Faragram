@@ -1,6 +1,12 @@
 name: Release APK
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag"
+        required: true
+        default: "v1.0.1-demo"
+        type: string
 permissions:
   contents: write
 jobs:
@@ -32,10 +38,10 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
         run: |
-          if gh release view v1.0.0-test >/dev/null 2>&1; then
-            gh release upload v1.0.0-test Faragram.apk --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Faragram.apk --clobber
           else
-            gh release create v1.0.0-test Faragram.apk --title "v1.0.0-test" --notes "Faragram debug APK test release."
+            gh release create "$TAG" Faragram.apk --title "Faragram $TAG" --notes "Faragram debug APK demo release."
           fi
-          gh release view v1.0.0-test
