@@ -153,3 +153,20 @@ def test_telegram_chat_features():
         assert c.post(f"/users/{u1['id']}/block",headers=h2).status_code==200
         assert c.post(f"/chats/{chat['id']}/messages",json={'body':'x'},headers=h1).status_code==403
         assert c.delete(f"/chats/{chat['id']}/messages/{m['id']}",headers=h1).status_code==200
+
+def test_premium_flags_and_file_limit():
+    with TestClient(app) as c:
+        make_invite(c, code='PREM1', max_uses=2)
+        t1,u1=login(c,'09120000051','A','PREM1'); t2,u2=login(c,'09120000052','B','PREM1')
+        h1={'Authorization':f'Bearer {t1}'}; ah={'X-Admin-Token':'dev-admin-token'}
+        assert c.get('/me/features',headers=h1).json()['file_limit_bytes']==2*1024**3
+        assert c.put('/admin/api/settings',json={'file_limit_gb':5},headers=ah).status_code==422
+        assert c.put('/admin/api/settings',json={'file_limit_gb':4,'features':{'polls':'premium'}},headers=ah).json()['file_limit_gb']==4
+        chat=c.post('/chats/direct',json={'user_id':u2['id']},headers=h1).json()
+        assert c.post(f"/chats/{chat['id']}/polls",json={'question':'Q','options':['a','b']},headers=h1).status_code==402
+        assert c.post(f"/admin/api/users/{u1['id']}/premium",json={'is_premium':True},headers=ah).json()['is_premium']
+        assert c.post(f"/chats/{chat['id']}/polls",json={'question':'Q','options':['a','b']},headers=h1).status_code==200
+        r=c.post(f"/chats/{chat['id']}/files",files={'file':('a.txt',b'hello','text/plain')},headers=h1)
+        assert r.status_code==200 and r.json()['size']==5
+        assert c.get(f"/files/{r.json()['id']}",headers=h1).content==b'hello'
+        c.put('/admin/api/settings',json={'file_limit_gb':2,'features':{'polls':'free'}},headers=ah)

@@ -34,10 +34,14 @@ services:
       UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
+      UPLOAD_DIR: /data/uploads
     deploy:
       resources:
         limits: {cpus: '0.5', memory: 256M}
+    volumes:
+      - faragram_uploads:/data/uploads
     ports:
       - "${API_PORT:-8000}:8000"
 volumes:
   faragram_db:
+  faragram_uploads:
