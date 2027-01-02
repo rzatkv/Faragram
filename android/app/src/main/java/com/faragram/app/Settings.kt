@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -101,7 +100,7 @@ import androidx.compose.ui.unit.sp
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            options.forEach { (value, label) ->
+            for ((value, label) in options) {
                 FilterChip(v == value, { v = value; Prefs.setStr(ctx, key, value) },
                     label = { Text(label) },
                     colors = FilterChipDefaults.filterChipColors(selectedContainerColor = SelectedPill,
@@ -169,8 +168,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable private fun SettingsMain(me: User, onLogout: () -> Unit, go: (String) -> Unit) {
     val ctx = LocalContext.current
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-        item {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
             Card {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Avatar(me.name.ifEmpty { me.phone }, 64)
@@ -237,7 +235,6 @@ import androidx.compose.ui.unit.sp
                 }
             }
         }
-    }
 }
 
 @Composable private fun ChatSettingsPage() {
@@ -245,13 +242,12 @@ import androidx.compose.ui.unit.sp
     UiState.version
     val radius = Prefs.int(ctx, "bubble_radius", 17)
     val textSize = Prefs.int(ctx, "text_size", 16)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-        item {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
             Box(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) { BubblePreview(radius.dp, textSize) }
             SectionTitle("Chat background")
             Card {
                 Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    listOf("green", "blue", "violet", "sunset", "plain").forEach { name ->
+                    for (name in listOf("green", "blue", "violet", "sunset", "plain")) {
                         val sel = Prefs.str(ctx, "wallpaper", "green") == name
                         Box(Modifier.size(52.dp).clip(CircleShape)
                             .background(Brush.verticalGradient(wallpaperColors(name, isDark())))
@@ -290,12 +286,10 @@ import androidx.compose.ui.unit.sp
                     listOf("seasonal" to "Seasonal", "on" to "On", "off" to "Off"))
             }
         }
-    }
 }
 
 @Composable private fun AppearancePage() {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-        item {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
             SectionTitle("Night mode")
             Card {
                 ChoiceRow("Theme", "theme",
@@ -318,12 +312,10 @@ import androidx.compose.ui.unit.sp
                 SettingToggle("Swipe for archive", "", "swipe_archive", true)
             }
         }
-    }
 }
 
 @Composable private fun NotifPage() {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-        item {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
             Card {
                 SettingToggle("Message notifications", "", "notif_messages", true,
                     Icons.Default.Notifications, Color(0xFFFF516A))
@@ -335,12 +327,10 @@ import androidx.compose.ui.unit.sp
                 SettingToggle("Contact joined Faragram", "", "notif_joined", true)
             }
         }
-    }
 }
 
 @Composable private fun PrivacyPage() {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-        item {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
             Card {
                 SettingToggle("Show online status", "Last seen & online", "privacy_online", true,
                     Icons.Default.Visibility, Color(0xFF54CB68))
@@ -359,12 +349,10 @@ import androidx.compose.ui.unit.sp
                 SettingToggle("Delete my account if away", "6 months", "auto_delete", false)
             }
         }
-    }
 }
 
 @Composable private fun DataPage() {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-        item {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
             SectionTitle("Auto-download media")
             Card {
                 Text("On mobile data", fontWeight = FontWeight.Bold,
@@ -395,12 +383,10 @@ import androidx.compose.ui.unit.sp
                 SettingToggle("Less data for calls", "", "calls_less_data", false)
             }
         }
-    }
 }
 
 @Composable private fun PremiumPage() {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-        item {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
             Card {
                 Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -424,7 +410,6 @@ import androidx.compose.ui.unit.sp
                 SettingToggle("No ads", "Always", "premium_no_ads", true)
             }
         }
-    }
 }
 
 @Composable private fun DevicesPage(me: User) {
@@ -465,8 +450,7 @@ import androidx.compose.ui.unit.sp
 }
 
 @Composable private fun FoldersPage() {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-        item {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
             Card {
                 SettingToggle("All Chats", "", "folder_all", true, Icons.Default.Chat, Color(0xFF2A9EF1))
                 SettingToggle("Personal", "", "folder_personal", true)
@@ -475,12 +459,10 @@ import androidx.compose.ui.unit.sp
                 SettingToggle("Show folder tabs", "Above chat list", "premium_folders", true)
             }
         }
-    }
 }
 
 @Composable private fun PowerPage() {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-        item {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
             Card {
                 SettingToggle("Power saving", "On low charge", "power_saving", false,
                     Icons.Default.BatterySaver, Color(0xFF54CB68))
@@ -490,15 +472,12 @@ import androidx.compose.ui.unit.sp
                 SettingToggle("Animated stickers", "", "loop_stickers", true)
             }
         }
-    }
 }
 
 /** Profile tab, Telegram 12.4 four-tab layout: Chats, Contacts, Settings, Profile. */
 @Composable fun ProfileScreen(me: User, onLogout: () -> Unit) {
     val dark = isDark()
-    LazyColumn(Modifier.fillMaxSize().background(if (dark) DarkRecessed else Color(0xFFF2F4F5)),
-        contentPadding = PaddingValues(top = 84.dp, bottom = 96.dp)) {
-        item {
+    Column(Modifier.fillMaxSize().background(if (dark) DarkRecessed else Color(0xFFF2F4F5)).verticalScroll(rememberScrollState()).padding(top = 84.dp, bottom = 96.dp)) {
             Column(Modifier.fillMaxWidth().padding(vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Avatar(me.name.ifEmpty { me.phone }, 96)
@@ -524,5 +503,4 @@ import androidx.compose.ui.unit.sp
                 }
             }
         }
-    }
 }

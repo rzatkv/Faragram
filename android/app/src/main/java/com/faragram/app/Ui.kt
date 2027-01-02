@@ -118,7 +118,7 @@ data class NavItem(val icon: ImageVector, val label: String, val badge: Int = 0)
                     if (dark) Color(0xFF22364A).copy(alpha = 0.85f) else Color(0xFFC9E6F8).copy(alpha = 0.9f))))
                 .border(1.dp, Color.White.copy(alpha = if (dark) 0.18f else 0.7f), RoundedCornerShape(999.dp)))
             Row(Modifier.fillMaxSize()) {
-                items.forEachIndexed { i, item ->
+                for ((i, item) in items.withIndex()) {
                     val sel = i == selected
                     val bounce = remember { Animatable(1f) }
                     LaunchedEffect(sel) {
