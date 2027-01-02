@@ -404,7 +404,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                 Column(Modifier.width(360.dp).fillMaxHeight()) {
                     Text("Faragram", fontWeight = FontWeight.Bold, color = AccentText, fontSize = 20.sp,
                         modifier = Modifier.padding(16.dp))
-                    LazyColumn { items(chats, key = { it.id }) { c ->
+                    LazyColumn { items(count = chats.size, key = { chats[it].id }) { index -> val c = chats[index]
                         Row(Modifier.fillMaxWidth().pressScale { openChat = c }.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Avatar(c.title, 44, c.peerOnline); Spacer(Modifier.width(10.dp))
@@ -436,7 +436,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             .clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.surface)
                             .padding(3.dp)) {
-                            listOf("All", "Personal", "Groups").forEach { f ->
+                            for (f in listOf("All", "Personal", "Groups")) {
                                 Box(Modifier.height(28.dp).clip(RoundedCornerShape(999.dp))
                                     .background(if (folder == f) (if (isDark()) Color(0xFF2B5278) else FolderPill) else Color.Transparent)
                                     .pressScale { folder = f }.padding(horizontal = 14.dp),
@@ -452,7 +452,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                             (query.isBlank() || it.title.contains(query, true) || it.last.contains(query, true)) }
                         if (visible.isEmpty()) Empty("No chats yet. Start from Contacts.")
                         else LazyColumn {
-                        items(visible, key = { it.id }) { c ->
+                        items(count = visible.size, key = { visible[it].id }) { index -> val c = visible[index]
                             Row(Modifier.animateItem().fillMaxWidth().pressScale { openChat = c }.padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Avatar(c.title, online = c.peerOnline)
@@ -486,7 +486,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
                      }
                 1 -> if (contacts.isEmpty()) Empty("No contacts yet. Add one with the button above.")
                      else LazyColumn {
-                        items(contacts, key = { it.id }) { c ->
+                        items(count = contacts.size, key = { contacts[it].id }) { index -> val c = contacts[index]
                             Row(Modifier.animateItem().fillMaxWidth().pressScale {
                                 scope.launch {
                                     try {
@@ -602,7 +602,7 @@ fun HomeScreen(me: User, onLogout: () -> Unit) {
             title = { Text("New group") },
             text = { Column {
                 OutlinedTextField(title, { title = it }, label = { Text("Group name") })
-                contacts.filter { it.user != null }.forEach { c ->
+                for (c in contacts.filter { it.user != null }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(c.user!!.id in selected, { on ->
                             if (on) selected.add(c.user.id) else selected.remove(c.user.id)
@@ -833,16 +833,17 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                 Text("Today", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
         }
+        val visibleMsgs = msgs.filter{searchQ.isBlank()||it.body.contains(searchQ,true)}
+        val br = Prefs.int(ctx, "bubble_radius", 17).dp
+        val tail = (br.value * 0.35f).dp
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()
             .padding(horizontal = 10.dp, vertical = 8.dp)) {
-            items(msgs.filter{searchQ.isBlank()||it.body.contains(searchQ,true)}, key = { it.id }) { m ->
+            items(count = visibleMsgs.size, key = { visibleMsgs[it].id }) { index -> val m = visibleMsgs[index]
                 val mine = m.senderId == me.id
                 Row(Modifier.animateItem().messageEnter(mine, m.id).fillMaxWidth().padding(vertical = 3.dp),
                     horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
                     val dark = isDark()
                     UiState.version
-                    val br = Prefs.int(ctx, "bubble_radius", 17).dp
-                    val tail = (br.value * 0.35f).dp
                     Column(Modifier.widthIn(max = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp>=840) 560.dp else 320.dp)
                         .shadow(1.dp, if (mine) RoundedCornerShape(br, br, tail, br)
                               else RoundedCornerShape(br, br, br, tail))
@@ -859,7 +860,7 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
                         if(m.replyTo!=null) Text("↩ Reply",color=AccentText,fontSize=12.sp)
                         FormattedText(m.body, Prefs.int(ctx, "text_size", 16),
                             if (isDark()) Color(0xFFE9EEF4) else Color(0xFF1A1D21))
-                        if(m.kind=="poll") m.pollOptions.forEachIndexed{idx,opt->
+                        if(m.kind=="poll") for ((idx,opt) in m.pollOptions.withIndex()){
                             val total=m.pollVotes.values.sum().coerceAtLeast(1)
                             OutlinedButton(onClick={scope.launch{try{Api.call("POST","/chats/${chat.id}/messages/${m.id}/vote",JSONObject().put("option_index",idx));load()}catch(_:Exception){}}},
                                 modifier=Modifier.fillMaxWidth()){Text("$opt · ${m.pollVotes[idx]?:0} (${(m.pollVotes[idx]?:0)*100/total}%)")} }
@@ -888,7 +889,7 @@ fun ChatScreen(me: User, chat: ChatItem, onBack: () -> Unit) {
     }
     menuFor?.let{ m->
         AlertDialog(onDismissRequest={menuFor=null},title={Text("Message")},text={Column{
-            listOf("❤️","👍","😂","🔥").chunked(4).forEach{row->Row{row.forEach{e->
+            for (row in listOf("❤️","👍","😂","🔥").chunked(4)) { Row { for (e in row) {
                 TextButton(onClick={menuFor=null;scope.launch{try{Api.call("POST","/chats/${chat.id}/messages/${m.id}/reactions",JSONObject().put("emoji",e));load()}catch(_:Exception){}}}){Text(e,fontSize=22.sp)}}}}
             TextButton(onClick={replyTo=m;menuFor=null}){Text("Reply")}
             TextButton(onClick={menuFor=null;scope.launch{try{Api.call("POST","/chats/${chat.id}/messages/${m.id}/pin");load()}catch(_:Exception){}}}){Text(if(m.pinned)"Unpin" else "Pin")}
