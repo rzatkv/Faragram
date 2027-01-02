@@ -14,6 +14,11 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -86,6 +91,7 @@ import androidx.compose.ui.unit.sp
         modifier = Modifier.padding(start = 22.dp, top = 18.dp, bottom = 4.dp))
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun ChoiceRow(title: String, key: String, options: List<Pair<String, String>>) {
     val ctx = LocalContext.current
     UiState.version
@@ -93,7 +99,8 @@ import androidx.compose.ui.unit.sp
     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
         Text(title, fontSize = 16.sp)
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             options.forEach { (value, label) ->
                 FilterChip(v == value, { v = value; Prefs.setStr(ctx, key, value) },
                     label = { Text(label) },
@@ -250,7 +257,7 @@ import androidx.compose.ui.unit.sp
                             .background(Brush.verticalGradient(wallpaperColors(name, isDark())))
                             .border(if (sel) 3.dp else 1.dp,
                                 if (sel) Blue else Color.White.copy(alpha = 0.6f), CircleShape)
-                            .pressScale { Prefs.setStr(ctx, "wallpaper", name) },
+                            .clickable { Prefs.setStr(ctx, "wallpaper", name) },
                             contentAlignment = Alignment.Center) {
                             if (sel) Icon(Icons.Default.Check, null, tint = Color.White)
                         }
@@ -435,7 +442,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable private fun AboutPage() {
     Card {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
             Text("Faragram", fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text("Version 0.0.3", color = SecondaryText)
             Spacer(Modifier.height(8.dp))
